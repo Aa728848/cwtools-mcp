@@ -332,6 +332,18 @@ export async function initializeProjectWithHost(
   rawArgs: InitializeProjectArgs = {},
   context?: { signal?: AbortSignal },
 ): Promise<SharedToolResult> {
+  if (host.projectSupported === false || host.projectKind === 'unsupported' || host.projectKind === 'ambiguous') {
+    return {
+      ok: false,
+      status: 'unavailable',
+      source: 'cwtools-project-init',
+      error: {
+        code: 'project_unsupported',
+        message: 'Project knowledge initialization requires a workspace recognised as a supported Paradox project.',
+      },
+      nextSteps: ['Open the mod or game directory, configure its game path, or start the host in force-start mode, then retry initialize_project.'],
+    };
+  }
   if (host.projectKind === 'cwt-only') {
     return {
       ok: false,

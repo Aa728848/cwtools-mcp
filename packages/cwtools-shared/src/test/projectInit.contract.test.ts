@@ -136,4 +136,24 @@ describe('initialize_project shared host contract', () => {
     expect(manifest.status).to.equal('unavailable');
     expect(manifest.staleReasons).to.include('lsp_export_unavailable');
   });
+
+  it('refuses unsupported workspaces without touching project files', async () => {
+    let lspCalled = false;
+    const lsp: LspHost = {
+      async executeCommand() {
+        lspCalled = true;
+        throw new Error('the LSP must not be contacted for an unsupported workspace');
+      },
+      async sendRequest() { throw new Error('unexpected request'); },
+    };
+    const host: HostServices = { ...hostWith(lsp), projectSupported: false, projectKind: 'unsupported' };
+
+    const result = await initializeProjectWithHost(host);
+
+    expect(result.ok).to.equal(false);
+    expect(result.error?.code).to.equal('project_unsupported');
+    expect(lspCalled).to.equal(false);
+    expect(fs.existsSync(path.join(root, 'CWTOOLS.md'))).to.equal(false);
+    expect(fs.existsSync(path.join(root, '.cwtools'))).to.equal(false);
+  });
 });
