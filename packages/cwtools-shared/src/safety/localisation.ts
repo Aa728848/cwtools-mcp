@@ -57,14 +57,22 @@ export function upsertLocalisationText(
   const existingHasBom = raw.charCodeAt(0) === 0xfeff;
   const isNewFile = raw.length === 0;
   const clean = existingHasBom ? raw.slice(1) : raw;
+  const eol = clean.includes('\r\n') ? '\r\n' : '\n';
   const lines = clean.length > 0 ? clean.split(/\r?\n/) : [];
   const header = `${language}:`;
 
-  const firstNonEmpty = lines.findIndex(line => line.trim().length > 0);
-  if (firstNonEmpty === -1) {
-    lines.splice(0, lines.length, header);
-  } else if (!/^l_[a-z_]+:\s*$/i.test(lines[firstNonEmpty]!.trim())) {
-    lines.splice(firstNonEmpty, 0, header);
+  const firstContent = lines.findIndex(line => {
+    const trimmed = line.trim();
+    return trimmed.length > 0 && !trimmed.startsWith('#');
+  });
+  if (firstContent === -1) {
+    if (lines.every(line => line.trim().length === 0)) {
+      lines.splice(0, lines.length, header);
+    } else {
+      lines.push(header);
+    }
+  } else if (!/^l_[a-z_]+:\s*(#.*)?$/i.test(lines[firstContent]!.trim())) {
+    lines.splice(firstContent, 0, header);
   }
 
   const keyLineMap = new Map<string, number>();
@@ -75,6 +83,7 @@ export function upsertLocalisationText(
   }
 
   const appendLines: string[] = [];
+  const pendingKeyMap = new Map<string, number>();
   let added = 0;
   let updated = 0;
 
@@ -86,9 +95,16 @@ export function upsertLocalisationText(
       lines[existingIndex] = formattedLine;
       updated++;
     } else {
-      if (entry.comment) appendLines.push(` ${entry.comment}`);
-      appendLines.push(formattedLine);
-      added++;
+      const pendingIndex = pendingKeyMap.get(entry.key);
+      if (pendingIndex !== undefined) {
+        appendLines[pendingIndex] = formattedLine;
+        updated++;
+      } else {
+        if (entry.comment) appendLines.push(` ${entry.comment}`);
+        pendingKeyMap.set(entry.key, appendLines.length);
+        appendLines.push(formattedLine);
+        added++;
+      }
     }
   }
 
@@ -99,7 +115,7 @@ export function upsertLocalisationText(
   while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') lines.pop();
 
   const hasBom = existingHasBom || isNewFile;
-  const body = `${lines.join('\n')}\n`;
+  const body = `${lines.join(eol)}${eol}`;
   return {
     content: `${hasBom ? BOM : ''}${body}`,
     added,

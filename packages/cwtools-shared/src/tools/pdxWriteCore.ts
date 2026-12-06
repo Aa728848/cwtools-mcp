@@ -264,9 +264,9 @@ function immediateId(text: string, open: number, close: number): string | undefi
     const key = readIdentifier(text, i);
     if (!key) continue;
     i = skipTrivia(text, key.end);
-    if (text[i] !== '=') continue;
+    if (text[i] !== '=') { i--; continue; }
     i = skipTrivia(text, i + 1);
-    if (key.value !== 'id') continue;
+    if (key.value !== 'id') { i--; continue; }
     if (text[i] === '"') return readQuoted(text, i, close);
     return readIdentifier(text, i)?.value;
   }

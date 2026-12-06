@@ -10,7 +10,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { detectWorkspaceProject, type SharedToolResult, type WorkspaceProjectDetection } from 'cwtools-shared';
 import type { CwtoolsMcpConfig } from '../config';
-import { detectExtensionBridgeManifestPath } from '../hosts/vscodeCache';
+import { detectExtensionBridgeManifestPath } from 'cwtools-node';
 import { listResources } from './resources';
 import { listRegisteredTools } from './toolRegistrar';
 import { toMcpCallToolResult } from './toolHandlers';

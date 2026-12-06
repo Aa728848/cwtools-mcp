@@ -2,7 +2,7 @@
 
 import type { HostServices } from 'cwtools-shared';
 import { parseCliArgs } from './config';
-import { createNodeHostServices } from './hosts/nodeHostServices';
+import { createNodeHostServices } from 'cwtools-node';
 import { createBridgeProxyMcpServer } from './mcp/bridgeProxy';
 import { runHttpTransport } from './mcp/transportHttp';
 import { runStdioTransport } from './mcp/transportStdio';

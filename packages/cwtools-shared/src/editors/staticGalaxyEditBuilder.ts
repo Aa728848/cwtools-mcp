@@ -662,7 +662,7 @@ function lineIndentAt(text: string, offset: number): string {
  * quoted form as well, so the generated declaration stays byte-identical in
  * style to the game's own static galaxy files.
  */
-function formatPdxId(value: string): string {
+export function formatPdxId(value: string): string {
     return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 

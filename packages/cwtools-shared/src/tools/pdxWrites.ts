@@ -167,34 +167,56 @@ interface RollbackReport {
 }
 
 /**
- * Serialises commits per host. Sorted lock keys are used so two transactions on
- * the same files cannot deadlock by acquiring them in different orders.
+ * Coordinates file-level commit locks per host. Sorted unique keys are acquired
+ * atomically (all-or-nothing) so overlapping transactions are strictly mutually
+ * exclusive without deadlock, disjoint transactions never block each other, and
+ * waiters honor `timeoutMs` without hanging on an unbounded global promise chain.
  */
-class WriteLockQueue {
-  private tail: Promise<void> = Promise.resolve();
-  private held = new Set<string>();
+export class WriteLockQueue {
+  private readonly held = new Set<string>();
+  private readonly waiters = new Set<() => void>();
 
   static key(filePath: string): string {
     return process.platform === 'win32' ? filePath.toLowerCase() : filePath;
   }
 
+  private notifyWaiters(): void {
+    if (this.waiters.size === 0) return;
+    const pending = [...this.waiters];
+    this.waiters.clear();
+    for (const wake of pending) wake();
+  }
+
   async run<T>(keys: readonly string[], timeoutMs: number, work: () => Promise<T>): Promise<T> {
     const ordered = [...new Set(keys)].sort();
-    const deadline = Date.now() + timeoutMs;
+    const effectiveTimeout = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 0;
+    const deadline = Date.now() + effectiveTimeout;
+
     while (ordered.some(key => this.held.has(key))) {
-      if (Date.now() > deadline) throw new Error('Candidate commit timed out waiting for file locks.');
-      await new Promise(resolve => setTimeout(resolve, 10));
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error('Candidate commit timed out waiting for file locks.');
+      }
+      await new Promise<void>(resolve => {
+        let settled = false;
+        const wake = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          this.waiters.delete(wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, remaining);
+        this.waiters.add(wake);
+      });
     }
-    const previous = this.tail;
-    let release!: () => void;
-    this.tail = new Promise<void>(resolve => { release = resolve; });
-    await previous;
+
     for (const key of ordered) this.held.add(key);
     try {
       return await work();
     } finally {
       for (const key of ordered) this.held.delete(key);
-      release();
+      this.notifyWaiters();
     }
   }
 }

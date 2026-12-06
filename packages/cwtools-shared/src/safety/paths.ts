@@ -22,8 +22,12 @@ export function normalizeWorkspaceRoot(workspaceRoot: string): string {
 }
 
 export function isPathInsideOrEqual(parent: string, child: string): boolean {
-  const relative = path.relative(path.resolve(parent), path.resolve(child));
-  return relative === '' || (!!relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+  if (!parent || !child) return false;
+  const resolvedParent = path.resolve(parent);
+  const resolvedChild = path.resolve(child);
+  const fold = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
+  const relative = path.relative(fold(resolvedParent), fold(resolvedChild));
+  return relative === '' || (!!relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 export function resolveWorkspacePath(workspaceRoot: string, inputPath: string): WorkspacePathResolution {
