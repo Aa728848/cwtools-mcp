@@ -345,6 +345,11 @@ function appendEntry(text: string, block: BlockSpan, entry: PdxEntry, newline: s
   const childIndent = block.indent + '\t';
   const rendered = childIndent + entry.key + ' = ' + renderValue(entry.value, childIndent, newline);
   const closeLineStart = text.lastIndexOf('\n', block.close - 1) + 1;
+  if (closeLineStart <= block.open) {
+    // Single-line block such as `foo = { a = 1 }`: insert inside the closing brace.
+    const beforeClose = text.slice(0, block.close).replace(/[ \t]+$/, '');
+    return beforeClose + newline + rendered + newline + block.indent + text.slice(block.close);
+  }
   return text.slice(0, closeLineStart) + rendered + newline + text.slice(closeLineStart);
 }
 
@@ -490,7 +495,12 @@ export function buildTypedPdxCandidate(
       summary = 'appended trigger condition ' + condition.key;
     } else if (kind === 'instantiate_inline_script') {
       assertOnlyKeys(operation, ['operation', 'target', 'script', 'arguments', 'containerPath'], 'instantiate_inline_script');
-      if (typeof operation.script !== 'string' || !INLINE_SCRIPT.test(operation.script)) {
+      if (
+        typeof operation.script !== 'string'
+        || !INLINE_SCRIPT.test(operation.script)
+        || operation.script.startsWith('/')
+        || operation.script.split('/').some(seg => seg === '..' || seg === '.')
+      ) {
         fail('inline script must be a safe project-relative identifier');
       }
       const argumentsList = (operation.arguments ?? []) as unknown[];

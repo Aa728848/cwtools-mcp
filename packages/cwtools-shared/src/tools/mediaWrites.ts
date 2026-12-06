@@ -67,10 +67,6 @@ export const CONVERT_IMAGE_TO_DDS_FIELDS = ['sourcePath', 'outputDir', 'compress
 export const CONVERT_AUDIO_FIELDS = ['sourcePath', 'outputDir', 'targetFormat', 'sampleRate', 'channels'] as const;
 export const DEPLOY_MOD_ASSET_FIELDS = ['sourcePath', 'targetRelativePath', 'overwrite'] as const;
 
-function failure(code: string, message: string): SharedToolResult {
-  return { ok: false, status: 'error', source: SOURCE, error: { code, message } };
-}
-
 function rejected<T>(code: string, message: string): SharedToolResult<T> {
   return { ok: false, status: 'error', source: SOURCE, error: { code, message } };
 }

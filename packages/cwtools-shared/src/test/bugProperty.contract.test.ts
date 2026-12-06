@@ -5,9 +5,11 @@ import { upsertLocalisationText } from '../safety/localisation';
 import { buildTypedPdxCandidate } from '../tools/pdxWriteCore';
 import { computeTargetingChain, VANILLA_TARGETING_DEFINES } from '../tools/targetingWeights';
 import { annotateReadiness, LOAD_DEPENDENT_TOOLS } from '../host/readiness';
-import { WriteLockQueue } from '../tools/pdxWrites';
+import { diffSnapshots, toFileUri, WriteLockQueue } from '../tools/pdxWrites';
 import { formatPdxId } from '../editors/staticGalaxyEditBuilder';
 import { tokenize, TokenType } from '../editors/pdxTokenizer';
+import { PdxTokenParser } from '../editors/guiParser';
+import { countBraces } from '../tools/symbols';
 
 function makeRng(seed: number) {
   let state = seed >>> 0;
@@ -282,6 +284,136 @@ describe('Bug-derived property tests & invariant guards (cwtools-shared)', () =>
       expect(tokens.length).to.equal(3);
       expect(tokens[2]!.type).to.equal(TokenType.String);
       expect(tokens[2]!.value.replace(/\\([\\"])/g, '$1')).to.equal(raw);
+    }
+  });
+
+  it('[INV-03] buildTypedPdxCandidate instantiate_inline_script rejects leading slash, dot, and .. traversal segments', () => {
+    const rng = makeRng(0x00010303);
+    const segAlpha = 'abcdefghijklmnopqrstuvwxyz0123456789_-';
+    const source = 'my_event = {\n\tid = my.1\n}\n';
+    const targetFile = 'events/test.txt';
+    const target = 'my.1';
+
+    for (let i = 0; i < 150; i++) {
+      const a = rng.str(segAlpha, 1, 8);
+      const b = rng.str(segAlpha, 1, 8);
+      const unsafe = rng.pick([
+        `/${a}/${b}`,
+        `../${a}`,
+        `${a}/../${b}`,
+        `${a}/..`,
+        `./${a}`,
+        `${a}/./${b}`,
+        `${a}/.`,
+        `..`,
+        `.`,
+      ]);
+      expect(() =>
+        buildTypedPdxCandidate(targetFile, source, {
+          operation: 'instantiate_inline_script',
+          target,
+          script: unsafe,
+          arguments: [],
+        }),
+      ).to.throw();
+
+      const safe = `${a}/${b}`;
+      const res = buildTypedPdxCandidate(targetFile, source, {
+        operation: 'instantiate_inline_script',
+        target,
+        script: safe,
+        arguments: [],
+      });
+      expect(res.content).to.contain(`script = "${safe}"`);
+    }
+  });
+
+  it('[INV-04] shared toFileUri encodes %, #, and ? losslessly across direct and baseDir inputs', () => {
+    const rng = makeRng(0x00010404);
+    const alpha = 'abcABC0123_- %#?';
+    const baseDir = path.resolve('ws-root');
+    for (let i = 0; i < 150; i++) {
+      const name = `file_${rng.str(alpha, 1, 14)}.txt`;
+      const u1 = toFileUri(path.join(baseDir, name));
+      const u2 = toFileUri(name, baseDir);
+      expect(u1).to.equal(u2);
+      expect(u1.startsWith('file://')).to.equal(true);
+      expect(u1.includes('?')).to.equal(false);
+      expect(u1.includes('#')).to.equal(false);
+      const parsed = new URL(u1);
+      expect(parsed.search).to.equal('');
+      expect(parsed.hash).to.equal('');
+      expect(decodeURIComponent(parsed.pathname).endsWith(`/${name}`)).to.equal(true);
+    }
+  });
+
+  it('[INV-06a] diffSnapshots satisfies multiset conservation and catches duplicate diagnostic regressions', () => {
+    const rng = makeRng(0x00010601);
+    const pool = [
+      { file: 'a.txt', line: 1, column: 1, severity: 'error' as const, code: 'CW100', message: 'dup' },
+      { file: 'a.txt', line: 2, column: 3, severity: 'warning' as const, code: 'CW200', message: 'warn' },
+      { file: 'b.txt', line: 5, column: 1, severity: 'error' as const, code: 'CW300', message: 'other' },
+    ];
+    for (let i = 0; i < 300; i++) {
+      const bCounts = pool.map(() => rng.int(0, 4));
+      const cCounts = pool.map(() => rng.int(0, 4));
+      const base = pool.flatMap((e, idx) => Array.from({ length: bCounts[idx]! }, () => ({ ...e })));
+      const curr = pool.flatMap((e, idx) => Array.from({ length: cCounts[idx]! }, () => ({ ...e })));
+      const delta = diffSnapshots(base, curr, true);
+      expect(base.length - delta.removed.length + delta.added.length).to.equal(curr.length);
+      for (let idx = 0; idx < pool.length; idx++) {
+        const code = pool[idx]!.code;
+        const addedCount = delta.added.filter(e => e.code === code).length;
+        const removedCount = delta.removed.filter(e => e.code === code).length;
+        expect(addedCount).to.equal(Math.max(0, cCounts[idx]! - bCounts[idx]!));
+        expect(removedCount).to.equal(Math.max(0, bCounts[idx]! - cCounts[idx]!));
+      }
+    }
+  });
+
+  it('[INV-14b] buildTypedPdxCandidate inserts inside single-line blocks keeping balanced braces', () => {
+    const rng = makeRng(0x00011402);
+    const keyAlpha = 'abcdefghijklmnopqrstuvwxyz0123456789_';
+    for (let i = 0; i < 100; i++) {
+      const id = `ev.${i}`;
+      const field = `f_${rng.str(keyAlpha, 1, 8)}`;
+      const isEmptyTrigger = rng.bool();
+      const source = isEmptyTrigger
+        ? `country_event = {\n\tid = ${id}\n\ttrigger = {}\n}\n`
+        : `country_event = {\n\tid = ${id}\n\ttrigger = { is_ai = yes }\n}\n`;
+      const res = buildTypedPdxCandidate('events/single.txt', source, {
+        operation: 'append_trigger_condition',
+        target: id,
+        condition: { key: field, value: { kind: 'boolean', value: true } },
+      });
+      const totals = res.content.split(/\r?\n/).reduce(
+        (acc, line) => {
+          const c = countBraces(line);
+          return { open: acc.open + c.open, close: acc.close + c.close };
+        },
+        { open: 0, close: 0 },
+      );
+      expect(totals.open).to.equal(totals.close);
+      expect(res.content).to.contain(`${field} = yes`);
+      expect(res.content.indexOf(`${field} = yes`)).to.be.lessThan(res.content.lastIndexOf('}'));
+    }
+  });
+
+  it('[Perf-Eq] PdxTokenParser preserves nested keys and honors preservePercent option', () => {
+    const rng = makeRng(0x50445854);
+    const alpha = 'abcdefghijklmnopqrstuvwxyz_';
+    for (let i = 0; i < 150; i++) {
+      const k1 = `b_${rng.str(alpha, 1, 6)}`;
+      const k2 = `p_${rng.str(alpha, 1, 6)}`;
+      const pct = rng.int(0, 100);
+      const src = `${k1} = { ${k2} = ${pct}% nested = { flag = yes } }`;
+      const kept = new PdxTokenParser(tokenize(src), undefined, { preservePercent: true, logErrors: false }).parse();
+      const stripped = new PdxTokenParser(tokenize(src), undefined, { preservePercent: false, logErrors: false }).parse();
+      expect(kept.length).to.equal(1);
+      expect(stripped.length).to.equal(1);
+      expect(kept[0]!.key).to.equal(k1);
+      expect(kept[0]!.children?.find(c => c.key === k2)?.value).to.equal(`${pct}%`);
+      expect(stripped[0]!.children?.find(c => c.key === k2)?.value).to.equal(pct);
     }
   });
 });

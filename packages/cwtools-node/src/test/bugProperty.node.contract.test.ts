@@ -1,6 +1,10 @@
 import { expect } from 'chai';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import type { DiagnosticsQueryResult } from 'cwtools-shared';
 import { applyDiagnosticIgnoreList } from '../hosts/projectSettings';
+import { NodeFilesystemHost } from '../hosts/nodeHostServices';
 
 function makeRng(seed: number) {
   let state = seed >>> 0;
@@ -58,6 +62,44 @@ describe('Bug-derived property tests (cwtools-node)', () => {
       // 4. Idempotence
       const out2 = applyDiagnosticIgnoreList(out1, ignored);
       expect(out2).to.deep.equal(out1);
+    }
+  });
+
+  it('[INV-03] NodeFilesystemHost rejects reads and writes escaping workspace via directory junction/symlink', async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'cwt-inv03-'));
+    const ws = path.join(tmpBase, 'workspace');
+    const outside = path.join(tmpBase, 'outside');
+    const linkPath = path.join(ws, 'escape_link');
+    try {
+      fs.mkdirSync(ws, { recursive: true });
+      fs.mkdirSync(outside, { recursive: true });
+      fs.writeFileSync(path.join(outside, 'secret.txt'), 'top_secret', 'utf8');
+      fs.writeFileSync(path.join(ws, 'safe.txt'), 'ok', 'utf8');
+      fs.symlinkSync(outside, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+      const host = new NodeFilesystemHost(ws, true);
+      const safe = await host.readTextFile('safe.txt');
+      expect(safe.exists).to.equal(true);
+      expect(safe.content).to.equal('ok');
+
+      let readBlocked = false;
+      try {
+        await host.readTextFile('escape_link/secret.txt');
+      } catch {
+        readBlocked = true;
+      }
+      expect(readBlocked).to.equal(true);
+
+      let writeBlocked = false;
+      try {
+        await host.writeTextFile('escape_link/nonexistent_dir/pwn.txt', 'bad');
+      } catch {
+        writeBlocked = true;
+      }
+      expect(writeBlocked).to.equal(true);
+      expect(fs.existsSync(path.join(outside, 'nonexistent_dir'))).to.equal(false);
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
     }
   });
 });

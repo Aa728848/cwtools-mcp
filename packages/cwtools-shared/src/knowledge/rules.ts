@@ -1164,21 +1164,6 @@ async function readRulesTextFile(host: HostServices, filePath: string): Promise<
   return host.filesystem.readTextFile(filePath);
 }
 
-async function readRuleFiles(
-  host: HostServices,
-  configPath: string,
-  relativeFiles: string[],
-  category: QueryRulesArgs['category'] | undefined,
-  docs: Map<string, RuleDocInfo>,
-  scopes: Map<string, ScopeInfo>,
-): Promise<RuleInfo[]> {
-  const rules: RuleInfo[] = [];
-  for (const relativeFile of relativeFiles) {
-    rules.push(...await readRulesFile(host, path.join(configPath, relativeFile), category, docs, scopes));
-  }
-  return rules;
-}
-
 async function readRulesFile(
   host: HostServices,
   filePath: string,

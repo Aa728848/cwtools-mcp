@@ -1,4 +1,3 @@
-import * as path from 'path';
 import type { HostServices } from '../host/hostServices';
 import { throwIfAborted } from '../host/lsp';
 import { analyzeDiagnosticKnowledge } from '../knowledge/diagnosticRouting';
@@ -15,7 +14,7 @@ import { extractArchetypeWithHost, instantiateArchetypeWithHost } from './archet
 import { findAssetCandidatesWithHost, findScopeBridgeWithHost, getIgnoredDiagnosticsWithHost, queryInterfaceKnowledgeWithHost, removeIgnoredDiagnosticWithHost, verifyPdxIdentifierWithHost } from './domainTools';
 import { writeLocalisationWithHost } from '../safety/localisation';
 import { getPdxBlockWithHost } from './pdxBlock';
-import { candidateTransactionWithHost, typedPdxWriteWithHost } from './pdxWrites';
+import { candidateTransactionWithHost, toFileUri, typedPdxWriteWithHost } from './pdxWrites';
 import { guiDraftWithHost } from './guiDraft';
 import { shipDesignDraftWithHost, staticGalaxyDraftWithHost } from './shipGalaxyDraft';
 import { convertAudioWithHost, convertImageToDdsWithHost, deployModAssetWithHost } from './mediaWrites';
@@ -623,12 +622,6 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
       };
   }
 };
-
-function toFileUri(filePath: string, workspaceRoot: string): string {
-  const resolved = path.resolve(workspaceRoot, filePath).replace(/\\/g, '/');
-  const withLeadingSlash = resolved.startsWith('/') ? resolved : `/${resolved}`;
-  return `file://${encodeURI(withLeadingSlash).replace(/#/g, '%23')}`;
-}
 
 /** Drop undefined fields so the LSP command record only carries provided args. */
 function shaderRecord(fields: Record<string, unknown>): Record<string, unknown> {

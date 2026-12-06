@@ -5,7 +5,7 @@
  */
 
 // ─── Data Types ─────────────────────────────────────────────────────────────
-import { safeEval } from './exprEval';
+import { PdxTokenParser, type PdxNode } from './guiParser';
 
 export type ValueOrRange =
     | { type: 'fixed'; value: number }
@@ -87,132 +87,6 @@ export interface SolarSystem {
 import { TokenType, Token, tokenize } from './pdxTokenizer';
 
 // ─── Parser ─────────────────────────────────────────────────────────────────
-
-interface PdxNode {
-    key: string;
-    line: number;
-    endLine?: number;
-    value?: string | number;
-    children?: PdxNode[];
-}
-
-class Parser {
-    private tokens: Token[];
-    private pos: number;
-    private variables: Map<string, number | string>;
-
-    constructor(tokens: Token[]) {
-        this.tokens = tokens;
-        this.pos = 0;
-        this.variables = new Map();
-    }
-
-    getVariables(): Map<string, number | string> {
-        return this.variables;
-    }
-
-    private peek(): Token {
-        return this.tokens[this.pos] ?? { type: TokenType.EOF, value: '', line: 0, startOffset: 0, endOffset: 0 };
-    }
-
-    private advance(): Token {
-         
-        return this.tokens[this.pos++]!;
-    }
-
-    parse(): PdxNode[] {
-        const nodes: PdxNode[] = [];
-        while (this.peek().type !== TokenType.EOF) {
-            const node = this.parseStatement();
-            if (node) nodes.push(node);
-        }
-        return nodes;
-    }
-
-    private parseBlock(): { nodes: PdxNode[]; endLine: number } {
-        const nodes: PdxNode[] = [];
-        while (this.peek().type !== TokenType.RBrace && this.peek().type !== TokenType.EOF) {
-            const node = this.parseStatement();
-            if (node) nodes.push(node);
-        }
-        const endLine = this.peek().line;
-        if (this.peek().type === TokenType.RBrace) this.advance();
-        return { nodes, endLine };
-    }
-
-    private parseStatement(): PdxNode | null {
-        const keyToken = this.advance();
-        if (keyToken.type === TokenType.EOF) return null;
-
-        // Variable definition: @VAR = value
-        if (keyToken.value.startsWith('@') && this.peek().type === TokenType.Equals) {
-            this.advance(); // skip =
-            const valToken = this.advance();
-            const numVal = parseFloat(valToken.value);
-            if (!isNaN(numVal) && valToken.type !== TokenType.String) {
-                this.variables.set(keyToken.value, numVal);
-            } else {
-                this.variables.set(keyToken.value, valToken.value);
-            }
-            return null;
-        }
-
-        // key = value or key = { ... }
-        if (this.peek().type === TokenType.Equals) {
-            this.advance(); // skip =
-            if (this.peek().type === TokenType.LBrace) {
-                this.advance(); // skip {
-                const block = this.parseBlock();
-                return { key: keyToken.value, line: keyToken.line, endLine: block.endLine, children: block.nodes };
-            } else {
-                const valToken = this.advance();
-                const resolved = this.resolveValue(valToken);
-                return { key: keyToken.value, line: keyToken.line, value: resolved };
-            }
-        }
-
-        // Bare identifier/value
-        const resolved = this.resolveValue(keyToken);
-        return { key: String(resolved), line: keyToken.line };
-    }
-
-    private resolveValue(token: Token): string | number {
-        if (token.type === TokenType.Number) {
-            return parseFloat(token.value);
-        }
-        if (token.value.startsWith('@[')) {
-            return this.evaluateExpression(token.value);
-        }
-        if (token.value.startsWith('@')) {
-            const v = this.variables.get(token.value);
-            if (v !== undefined) {
-                const nv = typeof v === 'string' ? parseFloat(v) : v;
-                return !isNaN(nv as number) ? nv : v;
-            }
-        }
-        return token.value;
-    }
-
-    private evaluateExpression(expr: string): string | number {
-        let inner = expr.slice(2, -1).trim();
-        const vars = Array.from(this.variables.entries()).sort((a, b) => b[0].length - a[0].length);
-        for (const [k, v] of vars) {
-            const rawKey = k.startsWith('@') ? k.substring(1) : k;
-            inner = inner.split(k).join(String(v));
-            const regex = new RegExp(`\\b${rawKey}\\b`, 'g');
-            inner = inner.replace(regex, String(v));
-        }
-        try {
-            if (/^[0-9.+\-*/\s()]+$/.test(inner)) {
-                const result = safeEval(inner);
-                return typeof result === 'number' && !isNaN(result) ? result : expr;
-            }
-        } catch {
-            return expr;
-        }
-        return expr;
-    }
-}
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -641,7 +515,7 @@ function groupRingWorlds(bodies: CelestialBody[], bodyChangeOrbitMap: { line: nu
 
 export function parseSolarSystemFile(content: string, ringWorlds?: Set<string>): SolarSystem[] {
     const tokens = tokenize(content);
-    const parser = new Parser(tokens);
+    const parser = new PdxTokenParser(tokens, undefined, { preservePercent: false, logErrors: false });
     const rootNodes = parser.parse();
 
     const systems: SolarSystem[] = [];

@@ -51,15 +51,27 @@ export interface PdxNode {
     children?: PdxNode[];
 }
 
-class Parser {
+export class PdxTokenParser {
     private tokens: Token[];
     private pos: number;
     private variables: Map<string, number | string>;
+    private preservePercent: boolean;
+    private logErrors: boolean;
 
-    constructor(tokens: Token[], parentVars?: Map<string, number | string>) {
+    constructor(
+        tokens: Token[],
+        parentVars?: Map<string, number | string>,
+        options?: { preservePercent?: boolean; logErrors?: boolean },
+    ) {
         this.tokens = tokens;
         this.pos = 0;
         this.variables = new Map(parentVars ?? []);
+        this.preservePercent = options?.preservePercent ?? true;
+        this.logErrors = options?.logErrors ?? true;
+    }
+
+    getVariables(): Map<string, number | string> {
+        return this.variables;
     }
 
     private peek(): Token {
@@ -130,7 +142,7 @@ class Parser {
     private resolveValue(token: Token): string | number {
         if (token.type === TokenType.Number) {
             // Preserve percentage values as strings (e.g. "100%") for size parsing
-            if (token.value.endsWith('%')) {
+            if (this.preservePercent && token.value.endsWith('%')) {
                 return token.value;
             }
             return parseFloat(token.value);
@@ -171,11 +183,13 @@ class Parser {
             if (/^[0-9.+\-*/\s()]+$/.test(inner)) {
                 const result = safeEval(inner);
                 return typeof result === 'number' && !isNaN(result) ? result : expr;
-            } else {
+            } else if (this.logErrors) {
                 debugLog('GuiParser', `Expression math regex failed or contains unresolved variables: ${inner}`);
             }
         } catch (e) {
-            debugLog('GuiParser', `Expression evaluation threw: ${inner}`, e);
+            if (this.logErrors) {
+                debugLog('GuiParser', `Expression evaluation threw: ${inner}`, e);
+            }
             return expr;
         }
         return expr; // Unresolved or non-math expr
@@ -433,13 +447,13 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
 
 export function parsePdx(content: string): PdxNode[] {
     const tokens = tokenize(content);
-    const parser = new Parser(tokens);
+    const parser = new PdxTokenParser(tokens);
     return parser.parse();
 }
 
 export function parseGuiFile(content: string, spriteIndex: Map<string, SpriteInfo>): GuiElement[] {
     const tokens = tokenize(content);
-    const parser = new Parser(tokens);
+    const parser = new PdxTokenParser(tokens);
     const rootNodes = parser.parse();
 
     const elements: GuiElement[] = [];
@@ -553,7 +567,7 @@ export function parseGuiFile(content: string, spriteIndex: Map<string, SpriteInf
 
 export function parseGuiGfxFile(content: string): SpriteInfo[] {
     const tokens = tokenize(content);
-    const parser = new Parser(tokens);
+    const parser = new PdxTokenParser(tokens);
     const rootNodes = parser.parse();
     const sprites: SpriteInfo[] = [];
 

@@ -1,7 +1,7 @@
 import type { HostServices } from '../host/hostServices';
 import { resolveWorkspacePath } from '../safety/paths';
 import { toolDenied, type SharedToolResult } from './schema';
-import { documentSymbolsWithHost, type DocumentSymbolInfo } from './symbols';
+import { documentSymbolsWithHost, findBlockEnd, type DocumentSymbolInfo } from './symbols';
 
 export interface GetPdxBlockArgs {
   file: string;
@@ -121,39 +121,6 @@ function findBlockStart(lines: string[], symbol: string): number | undefined {
     }
   }
   return undefined;
-}
-
-function findBlockEnd(lines: string[], startLine: number): number {
-  let depth = 0;
-  let sawOpen = false;
-  for (let index = startLine; index < lines.length; index++) {
-    const counts = countBraces(lines[index] ?? '');
-    depth += counts.open - counts.close;
-    sawOpen ||= counts.open > 0;
-    if (sawOpen && depth <= 0) return index;
-  }
-  return startLine;
-}
-
-function countBraces(line: string): { open: number; close: number } {
-  let open = 0;
-  let close = 0;
-  let inString = false;
-  let escaped = false;
-  for (let index = 0; index < line.length; index++) {
-    const char = line[index];
-    if (!inString && char === '#') break;
-    if (char === '"' && !escaped) {
-      inString = !inString;
-    } else if (!inString && char === '{') {
-      open++;
-    } else if (!inString && char === '}') {
-      close++;
-    }
-    escaped = char === '\\' && !escaped;
-    if (char !== '\\') escaped = false;
-  }
-  return { open, close };
 }
 
 function escapeRegExp(value: string): string {

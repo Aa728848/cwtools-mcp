@@ -2,6 +2,7 @@ import * as path from 'path';
 import type { HostServices } from '../host/hostServices';
 import { isPathInsideOrEqual, resolveWorkspacePath } from '../safety/paths';
 import { toolDenied, type SharedToolResult } from './schema';
+import { toFileUri } from './pdxWrites';
 
 interface PositionLike {
   line?: number;
@@ -673,7 +674,7 @@ function findIdInRange(lines: string[], startLine: number, endLine: number): str
   return undefined;
 }
 
-function findBlockEnd(lines: string[], startLine: number): number {
+export function findBlockEnd(lines: string[], startLine: number): number {
   let depth = 0;
   let sawOpen = false;
   for (let index = startLine; index < lines.length; index++) {
@@ -685,7 +686,7 @@ function findBlockEnd(lines: string[], startLine: number): number {
   return startLine;
 }
 
-function countBraces(line: string): { open: number; close: number } {
+export function countBraces(line: string): { open: number; close: number } {
   let open = 0;
   let close = 0;
   let inString = false;
@@ -700,12 +701,6 @@ function countBraces(line: string): { open: number; close: number } {
     if (char !== '\\') escaped = false;
   }
   return { open, close };
-}
-
-function toFileUri(filePath: string): string {
-  const resolved = path.resolve(filePath).replace(/\\/g, '/');
-  const withLeadingSlash = resolved.startsWith('/') ? resolved : `/${resolved}`;
-  return `file://${encodeURI(withLeadingSlash).replace(/#/g, '%23')}`;
 }
 
 function uriToPath(uri: string): string {

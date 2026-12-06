@@ -111,10 +111,11 @@ function sha256Text(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-function toFileUri(filePath: string): string {
-  const slashed = path.resolve(filePath).replace(/\\/g, '/');
+export function toFileUri(filePath: string, baseDir?: string): string {
+  const resolved = baseDir ? path.resolve(baseDir, filePath) : path.resolve(filePath);
+  const slashed = resolved.replace(/\\/g, '/');
   const prefixed = slashed.startsWith('/') ? slashed : '/' + slashed;
-  return 'file://' + encodeURI(prefixed).replace(/#/g, '%23');
+  return 'file://' + encodeURI(prefixed).replace(/#/g, '%23').replace(/\?/g, '%3F');
 }
 
 function invalidArguments(message: string): SharedToolResult {
@@ -238,12 +239,16 @@ class CandidateTransaction {
   private readonly original = new Map<string, { content: string; existed: boolean }>();
   private validatedOk = false;
   private stagedBytes = 0;
+  private stageRevision = 0;
 
   get state(): TransactionState { return this._state; }
   get id(): string | undefined { return this._id; }
   get bytes(): number { return this.stagedBytes; }
+  get revision(): number { return this.stageRevision; }
   get canValidate(): boolean { return this._state === 'active'; }
-  get files(): StagedEntry[] { return [...this.staged.values()].sort((a, b) => a.path.localeCompare(b.path)); }
+  get files(): StagedEntry[] {
+    return [...this.staged.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  }
   get paths(): string[] { return this.files.map(file => file.path); }
 
   begin(): string {
@@ -252,6 +257,7 @@ class CandidateTransaction {
     this.original.clear();
     this.stagedBytes = 0;
     this.validatedOk = false;
+    this.stageRevision += 1;
     this._id = randomUUID();
     this._state = 'active';
     return this._id;
@@ -260,14 +266,16 @@ class CandidateTransaction {
   stage(filePath: string, content: string, baseHash?: string): StagedEntry {
     if (this._state !== 'active') throw new Error('Cannot stage a transaction in ' + this._state + ' state');
     const bytes = Buffer.byteLength(content, 'utf8');
-    const previous = this.staged.get(filePath);
+    const mapKey = WriteLockQueue.key(filePath);
+    const previous = this.staged.get(mapKey);
     const nextBytes = this.stagedBytes - (previous?.bytes ?? 0) + bytes;
     if (!previous && this.staged.size >= MAX_CANDIDATE_FILES) throw new Error('Transaction file limit exceeded');
     if (nextBytes > MAX_CANDIDATE_BYTES) throw new Error('Transaction byte limit exceeded');
     if (baseHash !== undefined && !/^[a-f0-9]{64}$/i.test(baseHash)) throw new Error('baseHash must be a SHA-256 hex digest');
     const entry: StagedEntry = { path: filePath, content, contentHash: sha256Text(content), bytes, baseHash: previous?.baseHash ?? baseHash };
-    this.staged.set(filePath, entry);
+    this.staged.set(mapKey, entry);
     this.stagedBytes = nextBytes;
+    this.stageRevision += 1;
     return entry;
   }
 
@@ -318,13 +326,16 @@ class CandidateTransaction {
     try {
       for (const file of files) {
         throwIfAborted(signal);
-        const current = await readDiskText(host, file.path);
-        if (file.baseHash !== undefined && sha256Text(current) !== file.baseHash) {
+        const disk = await host.filesystem.readTextFile(file.path);
+        const normalized = !disk.exists ? '' : (disk.content.charCodeAt(0) === 0xfeff ? disk.content.slice(1) : disk.content);
+        if (file.baseHash !== undefined && sha256Text(normalized) !== file.baseHash) {
           const drift = 'External disk drift detected: ' + file.path;
           this._state = 'discarded';
           return { committed: false, state: this._state, files: paths, rollback: noRollback, error: drift };
         }
-        this.original.set(file.path, { content: current, existed: current.length > 0 || file.baseHash !== undefined });
+        // Preserve exact raw content (including any UTF-8 BOM) and true existence so
+        // rollback neither drops BOMs nor deletes pre-existing empty files.
+        this.original.set(file.path, { content: disk.exists ? disk.content : '', existed: disk.exists });
       }
       for (const file of files) {
         throwIfAborted(signal);
@@ -418,18 +429,43 @@ function diagnosticKey(entry: DiagnosticSnapshotEntry): string {
   return [entry.code, entry.severity, entry.line, entry.column, entry.message].join('\u0000');
 }
 
-function diffSnapshots(
+export function diffSnapshots(
   baseline: readonly DiagnosticSnapshotEntry[],
   current: readonly DiagnosticSnapshotEntry[],
   comparable: boolean,
 ): DiagnosticDelta {
-  const before = new Set(baseline.map(diagnosticKey));
-  const after = new Set(current.map(diagnosticKey));
-  return {
-    comparable,
-    added: current.filter(entry => !before.has(diagnosticKey(entry))),
-    removed: baseline.filter(entry => !after.has(diagnosticKey(entry))),
-  };
+  // Multiset diff: detect duplicate error multiplicity regressions instead of collapsing with Set.
+  const beforeCounts = new Map<string, number>();
+  for (const entry of baseline) {
+    const key = diagnosticKey(entry);
+    beforeCounts.set(key, (beforeCounts.get(key) ?? 0) + 1);
+  }
+  const added: DiagnosticSnapshotEntry[] = [];
+  for (const entry of current) {
+    const key = diagnosticKey(entry);
+    const remaining = beforeCounts.get(key) ?? 0;
+    if (remaining > 0) {
+      beforeCounts.set(key, remaining - 1);
+    } else {
+      added.push(entry);
+    }
+  }
+  const afterCounts = new Map<string, number>();
+  for (const entry of current) {
+    const key = diagnosticKey(entry);
+    afterCounts.set(key, (afterCounts.get(key) ?? 0) + 1);
+  }
+  const removed: DiagnosticSnapshotEntry[] = [];
+  for (const entry of baseline) {
+    const key = diagnosticKey(entry);
+    const remaining = afterCounts.get(key) ?? 0;
+    if (remaining > 0) {
+      afterCounts.set(key, remaining - 1);
+    } else {
+      removed.push(entry);
+    }
+  }
+  return { comparable, added, removed };
 }
 
 function epochOf(result: { freshness?: { epoch?: number } }): number {
@@ -458,7 +494,7 @@ async function waitForFreshDiagnostics(
 async function requestRevalidate(host: HostServices, files: readonly string[], signal?: AbortSignal): Promise<void> {
   if (files.length === 0) return;
   // Revalidation is best-effort: the freshness wait below decides the outcome.
-  await host.lsp.executeCommand('cwtools.ai.revalidateFiles', [files.map(toFileUri)], signal ? { signal } : undefined)
+  await host.lsp.executeCommand('cwtools.ai.revalidateFiles', [files.map(f => toFileUri(f))], signal ? { signal } : undefined)
     .catch(() => undefined);
 }
 
@@ -731,7 +767,13 @@ export async function candidateTransactionWithHost(
       transaction.validate(false);
       return result({ ...stateShape(), success: false, error: 'Caller-reported semantic validation failure.' }, true);
     }
-    const overlay = await validateOverlayOnHost(host, transaction.files, context?.signal);
+    const snapshotId = transaction.id;
+    const snapshotRevision = transaction.revision;
+    const snapshotFiles = transaction.files;
+    const overlay = await validateOverlayOnHost(host, snapshotFiles, context?.signal);
+    if (transaction.id !== snapshotId || transaction.revision !== snapshotRevision || !transaction.canValidate) {
+      return failure('transaction_modified', 'Candidate transaction changed while overlay validation was in flight.') as SharedToolResult<CandidateTransactionResult>;
+    }
     if ('infrastructureError' in overlay) {
       // The candidates were never judged: report the cause and keep the
       // transaction active so the caller can retry or discard it.
@@ -744,7 +786,7 @@ export async function candidateTransactionWithHost(
     }
     const invalid = overlay.files.find(file =>
       file.ok !== true
-      || file.contentHash !== transaction.files.find(candidate => toFileUri(candidate.path) === file.uri)?.contentHash
+      || file.contentHash !== snapshotFiles.find(candidate => toFileUri(candidate.path) === file.uri)?.contentHash
       || (file.diagnostics ?? []).some(diagnostic => diagnostic.severity === 'error'));
     transaction.validate(!invalid);
     return result({

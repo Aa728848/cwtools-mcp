@@ -463,7 +463,7 @@ function numberOrUndefined(value: unknown): number | undefined {
   return undefined;
 }
 
-class NodeFilesystemHost implements FilesystemHost {
+export class NodeFilesystemHost implements FilesystemHost {
   constructor(private readonly workspaceRoot: string, private readonly writesEnabled: boolean) {}
 
   async readTextFile(filePath: string) {
@@ -530,6 +530,24 @@ class NodeFilesystemHost implements FilesystemHost {
     const resolution = resolveWorkspacePath(this.workspaceRoot, filePath);
     if (!resolution.ok || !resolution.resolvedPath) {
       throw new Error(`Path '${filePath}' is outside the workspace root.`);
+    }
+    // Verify physical containment via realpath on the nearest existing ancestor
+    // so symlinks / junctions inside the workspace cannot escape the root.
+    if (fssync.existsSync(this.workspaceRoot)) {
+      const realRoot = fssync.realpathSync(this.workspaceRoot);
+      let probe = resolution.resolvedPath;
+      while (!fssync.existsSync(probe)) {
+        const parent = path.dirname(probe);
+        if (parent === probe) break;
+        probe = parent;
+      }
+      if (fssync.existsSync(probe)) {
+        const realProbe = fssync.realpathSync(probe);
+        const rel = path.relative(realRoot, realProbe);
+        if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+          throw new Error(`Path '${filePath}' resolves outside the workspace root via symbolic link.`);
+        }
+      }
     }
     return resolution.resolvedPath;
   }

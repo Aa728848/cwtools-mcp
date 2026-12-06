@@ -9,7 +9,6 @@ export * from './host/indexing';
 export * from './host/lsp';
 export * from './host/readiness';
 export * from './host/vanillaCache';
-export * from './host/vsCodeHostServices';
 export * from './knowledge/diagnosticRouting';
 export * from './knowledge/gameKnowledge';
 export * from './knowledge/interfaceKnowledge';
