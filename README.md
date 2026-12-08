@@ -18,9 +18,8 @@ back as the `submodules/cwtools-mcp` submodule. The VS Code extension no longer
 bundles the MCP server — install it standalone:
 
 - **npm**: `npx -y cwtools-mcp --stdio`
-- **Single file**: download `cwtools-mcp.cjs` from
-  [Releases](https://github.com/Aa728848/cwtools-mcp/releases) and point your
-  MCP client at `node cwtools-mcp.cjs --stdio`
+- **Single file (local bundle)**: build `packages/cwtools-mcp/dist/cwtools-mcp.cjs` with
+  `npm run bundle` and point your MCP client at `node cwtools-mcp.cjs --stdio`
 
 By default the proxy bridges into the active VS Code-compatible host (VS Code,
 Insiders, VSCodium, Cursor, Antigravity) through the `bridge-manifest.json` the
@@ -69,7 +68,7 @@ Three packages with a strictly one-way dependency graph:
 | --- | --- | --- |
 | `cwtools-shared` | Transport-free contracts, the authoritative tool catalog, the transport-neutral tool call handler (`tools/callHandler`), and pure computations such as `tools/targetingWeights` | nothing |
 | `cwtools-node` | Node host services: filesystem, standalone LSP process, native active-host client, revalidation, project detection | `cwtools-shared`, `chokidar`, `vscode-jsonrpc` — never the MCP SDK |
-| `cwtools-mcp` | MCP transport, shared schemas, resources, bridge proxy; re-exports the Node hosts for compatibility | `cwtools-shared`, `cwtools-node`, `@modelcontextprotocol/sdk` |
+| `cwtools-mcp` | MCP transport, shared schemas, resources, bridge proxy; re-exports `cwtools-node` from the package root (`src/index.ts`; legacy `src/hosts/*` shim files were removed) | `cwtools-shared`, `cwtools-node`, `@modelcontextprotocol/sdk` |
 
 A host that needs CWTools semantics without an MCP dependency imports `cwtools-node`
 and calls `createToolCallHandler` from `cwtools-shared`. Cancellation is part of the
@@ -90,9 +89,7 @@ other `dist/*` paths are not exported.
 
 ### Publishing
 
-All three packages are published to npm (`cwtools-shared` first, then
-`cwtools-node`, then `cwtools-mcp`). Tags (`v*`) trigger a GitHub Release with the
-single-file `cwtools-mcp.cjs` attached.
+All three packages are published to npm in dependency order (`cwtools-shared` first, then `cwtools-node`, then `cwtools-mcp`) after removing any stale `dist/` artifacts left by deleted source files, followed by tagging `v<cwtools-mcp-version>` and pushing `main` plus the tag. Run `npm run bundle` only when building a standalone single-file `dist/cwtools-mcp.cjs` (avoid leaving it in `dist/` before `npm publish`).
 
 <a id="zh-cn"></a>
 
@@ -108,8 +105,8 @@ CWTools 的 Paradox/Stellaris 语义工具（项目知识包、有界项目语�
 携带 MCP 服务——请独立安装：
 
 - **npm**：`npx -y cwtools-mcp --stdio`
-- **单文件**：从 [Releases](https://github.com/Aa728848/cwtools-mcp/releases)
-  下载 `cwtools-mcp.cjs`，MCP 客户端配置 `node cwtools-mcp.cjs --stdio`
+- **单文件（本地构建）**：运行 `npm run bundle` 生成 `packages/cwtools-mcp/dist/cwtools-mcp.cjs`，
+  MCP 客户端配置 `node cwtools-mcp.cjs --stdio`
 
 默认模式下代理会通过扩展写入 `globalStorage` 的 `bridge-manifest.json`
 （在所有受支持宿主中自动发现：VS Code / Insiders / VSCodium / Cursor /
@@ -156,7 +153,7 @@ npm run bundle           # esbuild 产出单文件 dist/cwtools-mcp.cjs
 | --- | --- | --- |
 | `cwtools-shared` | 与传输无关的契约、权威工具目录、传输无关的工具调用处理器（`tools/callHandler`）、以及 `tools/targetingWeights` 这类纯计算 | 无 |
 | `cwtools-node` | Node 宿主服务：文件系统、独立 LSP 进程、原生活跃宿主客户端、复验、项目探测 | `cwtools-shared`、`chokidar`、`vscode-jsonrpc`——绝不依赖 MCP SDK |
-| `cwtools-mcp` | MCP 传输、共享 schema、资源、桥接代理；为兼容而重新导出 Node 宿主 | `cwtools-shared`、`cwtools-node`、`@modelcontextprotocol/sdk` |
+| `cwtools-mcp` | MCP 传输、共享 schema、资源、桥接代理；在包根（`src/index.ts`）重导出 `cwtools-node`（旧 `src/hosts/*` 兼容 shim 已移除） | `cwtools-shared`、`cwtools-node`、`@modelcontextprotocol/sdk` |
 
 需要 CWTools 语义但不想引入 MCP 依赖的宿主，导入 `cwtools-node`，并从 `cwtools-shared` 取
 `createToolCallHandler`。取消是契约的一部分：每个走 LSP 的调用都接受 `AbortSignal`，中止会以
@@ -173,5 +170,4 @@ registry 元数据和读写名表，运行时导入图中没有任何 Node 内�
 
 ### 发布
 
-三个包都发布到 npm（先 `cwtools-shared`，再 `cwtools-node`，最后 `cwtools-mcp`）。打 `v*` 标签会
-触发 GitHub Release 并附带单文件 `cwtools-mcp.cjs`。
+三个包按依赖顺序手动发布到 npm（先 `cwtools-shared`，再 `cwtools-node`，最后 `cwtools-mcp`）；发布前需清理已删除源文件留下的旧 `dist/` 文件，随后创建 `v<cwtools-mcp-version>` 标签并推送 `main` 与标签。仅在需要单文件时运行 `npm run bundle` 生成 `dist/cwtools-mcp.cjs`（勿在 `npm publish` 前将其遗留在 `dist/` 中）。

@@ -19,7 +19,7 @@ inside the active VS Code-compatible extension host and reuses that host's:
 - current workspace root;
 - Problems diagnostics from the IDE;
 - rules/cache/localisation/user settings;
-- shared indexes and AI read tools.
+- shared indexes and host read tools.
 
 This keeps memory use low and makes MCP diagnostics match the IDE.
 
@@ -31,36 +31,26 @@ extension bridge. If they do not match, tool calls return `bridge_unavailable`
 instead of silently answering from a different project. `--workspace` remains an
 optional override for clients that cannot expose a per-project root.
 
-The extension writes both files below into the current host's own
-`globalStorage/mcp/` directory when the project is active:
-
-```text
-cwtools-mcp.cjs
-bridge-manifest.json
-```
-
-External agents should run the `cwtools-mcp.cjs` copied by the same host they are
-using. The proxy reads `bridge-manifest.json` next to itself. This is host-name
-agnostic: VS Code, Cursor, VSCodium, Antigravity, and other compatible hosts all
-work as long as they support the VS Code extension APIs and activate this
-extension.
+When a project is active, the extension writes `bridge-manifest.json` into the
+current host's `globalStorage/mcp/` directory (the VSIX no longer bundles
+`cwtools-mcp.cjs` by default). The standalone `cwtools-mcp` package
+auto-discovers `bridge-manifest.json` across supported VS Code-compatible hosts
+(VS Code, Insiders, VSCodium, Cursor, Antigravity).
 
 ### Quick Setup
 
-Use the `globalStorage` path from the compatible host where the extension is
-active. The placeholder below means the directory that contains the host's
-`foreverskywalker.foreverskywalker-stellaris-cwtools` global storage folder.
+Install and launch the standalone npm package (recommended):
 
 #### Codex
 
 ```sh
-codex mcp add cwtools -- node "<host-globalStorage>/foreverskywalker.foreverskywalker-stellaris-cwtools/mcp/cwtools-mcp.cjs" --stdio
+codex mcp add cwtools -- npx -y cwtools-mcp --stdio
 ```
 
 #### Claude Code
 
 ```sh
-claude mcp add cwtools --scope user -- node "<host-globalStorage>/foreverskywalker.foreverskywalker-stellaris-cwtools/mcp/cwtools-mcp.cjs" --stdio
+claude mcp add cwtools --scope user -- npx -y cwtools-mcp --stdio
 ```
 
 #### Antigravity
@@ -72,21 +62,16 @@ server entry:
 {
   "mcpServers": {
     "cwtools": {
-      "command": "node",
-      "args": [
-        "<host-globalStorage>/foreverskywalker.foreverskywalker-stellaris-cwtools/mcp/cwtools-mcp.cjs",
-        "--stdio"
-      ]
+      "command": "npx",
+      "args": ["-y", "cwtools-mcp", "--stdio"]
     }
   }
 }
 ```
 
-Or merge it into an existing config with a Node one-liner:
-
-```sh
-node -e "const fs=require('fs'),os=require('os'),path=require('path');const p=path.join(os.homedir(),'.gemini','config','mcp_config.json');const s=process.argv[1];const cfg=fs.existsSync(p)?JSON.parse(fs.readFileSync(p,'utf8')):{};cfg.mcpServers={...(cfg.mcpServers||{}),cwtools:{command:'node',args:[s,'--stdio']}};fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,JSON.stringify(cfg,null,2)+'\n')" "<host-globalStorage>/foreverskywalker.foreverskywalker-stellaris-cwtools/mcp/cwtools-mcp.cjs"
-```
+If you prefer an offline single-file bundle built locally via `npm run bundle`,
+replace `npx -y cwtools-mcp` with `node /path/to/cwtools-mcp.cjs` and pass
+`--bridge-manifest <path/to/bridge-manifest.json>` when needed.
 
 If the compatible host is closed, the workspace is not active, the manifest is
 stale, or the client workspace differs from the bridge workspace, tool
@@ -179,34 +164,25 @@ Bridge 模式会严格校验项目身份，但不要求把项目路径写死到�
 `bridge_unavailable`，不会静默使用另一个项目回答。`--workspace` 只保留给无法暴露
 按项目 root 的客户端作为可选覆盖项。
 
-项目激活时，扩展会把下面两个文件写入当前宿主自己的 `globalStorage/mcp/`
-目录：
-
-```text
-cwtools-mcp.cjs
-bridge-manifest.json
-```
-
-外部 Agent 应运行同一个宿主复制出来的 `cwtools-mcp.cjs`。代理会读取同目录的
-`bridge-manifest.json`。这条主路径不依赖宿主目录名：VS Code、Cursor、
-VSCodium、Antigravity，以及其他兼容 VS Code 扩展 API 的宿主都可以使用。
+项目激活时，扩展会将 `bridge-manifest.json` 写入当前宿主的 `globalStorage/mcp/`
+目录（VSIX 默认不再随包携带 `cwtools-mcp.cjs`）。独立安装的 `cwtools-mcp` 会在所有
+受支持的 VS Code 兼容宿主（VS Code、Insiders、VSCodium、Cursor、Antigravity）中自动
+发现对应的 `bridge-manifest.json`。
 
 ### 快速接入
 
-请使用实际运行扩展的兼容宿主自己的 `globalStorage` 路径。下面的
-`<host-globalStorage>` 代表该宿主下
-`foreverskywalker.foreverskywalker-stellaris-cwtools` 全局存储目录所在位置。
+推荐使用独立发布的 npm 包启动：
 
 #### Codex
 
 ```sh
-codex mcp add cwtools -- node "<host-globalStorage>/foreverskywalker.foreverskywalker-stellaris-cwtools/mcp/cwtools-mcp.cjs" --stdio
+codex mcp add cwtools -- npx -y cwtools-mcp --stdio
 ```
 
 #### Claude Code
 
 ```sh
-claude mcp add cwtools --scope user -- node "<host-globalStorage>/foreverskywalker.foreverskywalker-stellaris-cwtools/mcp/cwtools-mcp.cjs" --stdio
+claude mcp add cwtools --scope user -- npx -y cwtools-mcp --stdio
 ```
 
 #### Antigravity
@@ -218,21 +194,15 @@ server 条目：
 {
   "mcpServers": {
     "cwtools": {
-      "command": "node",
-      "args": [
-        "<host-globalStorage>/foreverskywalker.foreverskywalker-stellaris-cwtools/mcp/cwtools-mcp.cjs",
-        "--stdio"
-      ]
+      "command": "npx",
+      "args": ["-y", "cwtools-mcp", "--stdio"]
     }
   }
 }
 ```
 
-也可以用下面的 Node 一行命令合并进已有配置，不会覆盖其他 MCP server：
-
-```sh
-node -e "const fs=require('fs'),os=require('os'),path=require('path');const p=path.join(os.homedir(),'.gemini','config','mcp_config.json');const s=process.argv[1];const cfg=fs.existsSync(p)?JSON.parse(fs.readFileSync(p,'utf8')):{};cfg.mcpServers={...(cfg.mcpServers||{}),cwtools:{command:'node',args:[s,'--stdio']}};fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,JSON.stringify(cfg,null,2)+'\n')" "<host-globalStorage>/foreverskywalker.foreverskywalker-stellaris-cwtools/mcp/cwtools-mcp.cjs"
-```
+如需离线单文件运行，可在 `cwtools-mcp` 仓库执行 `npm run bundle`，并将 `npx -y cwtools-mcp`
+替换为 `node /path/to/cwtools-mcp.cjs`（必要时通过 `--bridge-manifest` 指定 `bridge-manifest.json`）。
 
 如果兼容宿主未打开、工作区未激活、manifest 已失效，或客户端工作区与 bridge
 工作区不一致，工具调用会返回 `bridge_unavailable` 和恢复说明。代理不会静默回退并启动单独的语言服务。
