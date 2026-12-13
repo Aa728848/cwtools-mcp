@@ -25,6 +25,8 @@ export interface AttachDefinition {
     locatorName: string;
     entityName: string;
     getStateFromParent?: boolean;
+    /** `attach = { name = effects ... }`: the group `propagate_state` selects by. */
+    group?: string;
 }
 
 export interface MeshSettingOverride {
@@ -44,6 +46,16 @@ export interface StateDefinition {
     animation?: string;
     stateTime?: number;
     looping?: boolean;
+    /** `time_offset = { start span }`; a scalar is read as `0..value`. */
+    timeOffset?: [number, number];
+    animationBlendTime?: number;
+    animationSpeed?: number;
+    /** `propagate_state = { <attach group> = <child state> }`. */
+    propagateState?: Record<string, string>;
+    nextState?: string;
+    chance?: number;
+    chanceByPrevious?: Record<string, number>;
+    chanceDefault?: number;
 }
 
 export interface StateParticleEvent {
@@ -53,13 +65,28 @@ export interface StateParticleEvent {
     particle: string;
     keepParticle?: boolean;
     triggerOnce?: boolean;
+    /** `use_parent_nodes = yes`: resolve `node` against the parent entities' nodes. */
+    useParentNodes?: boolean;
     line: number;
+}
+
+/** The shader-facing fields of an entity's `game_data` block. */
+export interface EntityGameData {
+    bloomFactor?: number;
+    uvAnimationSpeed?: number;
+    /** `uv_animation_direction = { x y }` -- two components, unlike other vectors. */
+    uvAnimationDirection?: [number, number];
+    /** `ShipVars.b` for the dissolve families. */
+    dissolveOnDeath?: number;
 }
 
 export interface EntityDefinition {
     name: string;
     pdxmesh?: string;
     scale?: number;
+    /** Entity-level animation rate; multiplied by the state's `animation_speed`. */
+    playbackRate?: number;
+    gameData?: EntityGameData;
     defaultState?: string;
     states: StateDefinition[];
     locators: LocatorOverride[];
@@ -234,6 +261,7 @@ function parseStateEventBlock(ctx: ParseCtx, kind: StateParticleEvent['kind']): 
             case 'particle': event.particle = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'keep_particle': event.keepParticle = parseYesNo(ctx); break;
             case 'trigger_once': event.triggerOnce = parseYesNo(ctx); break;
+            case 'use_parent_nodes': event.useParentNodes = parseYesNo(ctx); break;
             default: {
                 const next = peek(ctx);
                 if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
@@ -243,6 +271,62 @@ function parseStateEventBlock(ctx: ParseCtx, kind: StateParticleEvent['kind']): 
     }
     expect(ctx, '}');
     return event.particle ? event : undefined;
+}
+
+function parseNumberPair(ctx: ParseCtx): [number, number] {
+    if (peek(ctx)?.value !== '{') return [0, parseNumber(ctx)];
+    expect(ctx, '{');
+    const start = parseNumber(ctx);
+    const span = parseNumber(ctx);
+    if (peek(ctx)?.value === '}') advance(ctx);
+    return [start, span];
+}
+
+function parsePropagateState(ctx: ParseCtx): Record<string, string> {
+    const result: Record<string, string> = {};
+    expect(ctx, '{');
+    while (peek(ctx) && peek(ctx)!.value !== '}') {
+        const group = advance(ctx)!.value.replace(/"/g, '');
+        if (group === '}') break;
+        if (peek(ctx)?.value === '=') advance(ctx);
+        const state = advance(ctx)?.value.replace(/"/g, '');
+        if (group && state) result[group] = state;
+    }
+    if (peek(ctx)?.value === '}') advance(ctx);
+    return result;
+}
+
+function parseChanceBlock(ctx: ParseCtx, state: StateDefinition): void {
+    if (peek(ctx)?.value !== '{') {
+        state.chance = parseNumber(ctx);
+        return;
+    }
+    expect(ctx, '{');
+    while (peek(ctx) && peek(ctx)!.value !== '}') {
+        const key = advance(ctx)!.value;
+        if (key === '=') continue;
+        if (peek(ctx)?.value !== '=') continue;
+        advance(ctx);
+        if (key === 'if_current_state') {
+            const weights: Record<string, number> = {};
+            expect(ctx, '{');
+            while (peek(ctx) && peek(ctx)!.value !== '}') {
+                const previous = advance(ctx)!.value.replace(/"/g, '');
+                if (previous === '}') break;
+                if (peek(ctx)?.value === '=') advance(ctx);
+                weights[previous] = parseNumber(ctx);
+            }
+            if (peek(ctx)?.value === '}') advance(ctx);
+            state.chanceByPrevious = weights;
+        } else if (key === 'default') {
+            state.chanceDefault = parseNumber(ctx);
+        } else {
+            const next = peek(ctx);
+            if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
+            else advance(ctx);
+        }
+    }
+    if (peek(ctx)?.value === '}') advance(ctx);
 }
 
 function parseStateBlock(ctx: ParseCtx): StateDefinition {
@@ -259,6 +343,12 @@ function parseStateBlock(ctx: ParseCtx): StateDefinition {
             case 'animation': state.animation = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'state_time': state.stateTime = parseNumber(ctx); break;
             case 'looping': state.looping = parseYesNo(ctx); break;
+            case 'time_offset': state.timeOffset = parseNumberPair(ctx); break;
+            case 'animation_blend_time': state.animationBlendTime = parseNumber(ctx); break;
+            case 'animation_speed': state.animationSpeed = parseNumber(ctx); break;
+            case 'propagate_state': state.propagateState = parsePropagateState(ctx); break;
+            case 'next_state': state.nextState = advance(ctx)!.value.replace(/"/g, ''); break;
+            case 'chance': parseChanceBlock(ctx, state); break;
             case 'locator': state.locators.push(parseLocatorBlock(ctx, state.name)); break;
             case 'meshsettings': state.meshSettings.push(parseMeshSettingBlock(ctx)); break;
             case 'event': {
@@ -284,6 +374,7 @@ function parseStateBlock(ctx: ParseCtx): StateDefinition {
 
 function parseAttachBlock(ctx: ParseCtx): AttachDefinition[] {
     const attaches: AttachDefinition[] = [];
+    let group: string | undefined;
     expect(ctx, '{');
     while (peek(ctx) && peek(ctx)!.value !== '}') {
         const locName = advance(ctx)!.value.replace(/"/g, '');
@@ -292,7 +383,13 @@ function parseAttachBlock(ctx: ParseCtx): AttachDefinition[] {
         if (eq?.value !== '=') continue;
         advance(ctx); // skip '='
         const entityName = advance(ctx)!.value.replace(/"/g, '');
-        attaches.push({ locatorName: locName, entityName });
+        if (locName === 'name') {
+            // `attach = { name = effects "main" = the_entity }`: the group the children belong to,
+            // not a locator called "name".
+            group = entityName || undefined;
+            continue;
+        }
+        attaches.push({ locatorName: locName, entityName, group });
     }
     if (peek(ctx)?.value === '}') advance(ctx);
     return attaches;
@@ -327,6 +424,30 @@ function parseAnimationBlock(ctx: ParseCtx): { id: string; type: string } {
     return anim;
 }
 
+function parseGameDataBlock(ctx: ParseCtx): EntityGameData {
+    const data: EntityGameData = {};
+    expect(ctx, '{');
+    while (peek(ctx) && peek(ctx)!.value !== '}') {
+        const key = advance(ctx)!.value;
+        if (key === '=') continue;
+        if (peek(ctx)?.value !== '=') continue;
+        advance(ctx);
+        switch (key) {
+            case 'bloom_factor': data.bloomFactor = parseNumber(ctx); break;
+            case 'uv_animation_speed': data.uvAnimationSpeed = parseNumber(ctx); break;
+            case 'uv_animation_direction': data.uvAnimationDirection = parseNumberPair(ctx); break;
+            case 'dissolve_on_death': data.dissolveOnDeath = parseNumber(ctx); break;
+            default: {
+                const next = peek(ctx);
+                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
+                else advance(ctx);
+            }
+        }
+    }
+    expect(ctx, '}');
+    return data;
+}
+
 function parseEntityBlock(ctx: ParseCtx, filePath: string): EntityDefinition {
     const startLine = peek(ctx)?.line ?? 0;
     const entity: EntityDefinition = {
@@ -345,6 +466,8 @@ function parseEntityBlock(ctx: ParseCtx, filePath: string): EntityDefinition {
             case 'pdxmesh': entity.pdxmesh = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'clone': entity.clone = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'scale': entity.scale = parseNumber(ctx); break;
+            case 'playback_rate': entity.playbackRate = parseNumber(ctx); break;
+            case 'game_data': entity.gameData = parseGameDataBlock(ctx); break;
             case 'default_state': entity.defaultState = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'locator': entity.locators.push(parseLocatorBlock(ctx)); break;
             case 'state': entity.states.push(parseStateBlock(ctx)); break;

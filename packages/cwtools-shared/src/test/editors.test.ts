@@ -94,7 +94,7 @@ entity = {
         name = "death"
         state_time = 12.5
         looping = no
-        start_event = { node = "engine" particle = "engine_idle" keep_particle = yes trigger_once = yes }
+        start_event = { node = "engine" particle = "engine_idle" keep_particle = yes trigger_once = yes use_parent_nodes = yes }
         event = { time = 2.5 node = "target_locator_1" particle = "small_explosion" trigger_once = yes sound = { soundeffect = "boom" } }
         event = { time = 1 sound = { soundeffect = "sound_only" } }
     }
@@ -102,6 +102,46 @@ entity = {
         const state = parsed.entities[0]!.states[0]!;
         expect(state.stateTime).to.equal(12.5);
         expect(state.particleEvents).to.have.length(2);
+        expect(state.particleEvents[0]!.useParentNodes).to.equal(true);
+    });
+
+    it('parses state timing, propagation, chance, and attach groups', () => {
+        const parsed = parseAssetFile(`
+entity = {
+    name = "propagation"
+    playback_rate = 0
+    game_data = { bloom_factor = 1.5 uv_animation_speed = 2.0 uv_animation_direction = { 0.0 0.1 } dissolve_on_death = 3.0 }
+    attach = { name = effects "main" = effect_entity "aux" = aux_entity }
+    state = {
+        name = "idle"
+        time_offset = { 0.25 0.75 }
+        animation_blend_time = 0.2
+        animation_speed = 0.5
+        next_state = "move"
+        propagate_state = { effects = "idle_closing" "aux" = "aux_idle" }
+        chance = { if_current_state = { idle = 100 } default = 1 }
+    }
+}`, 'propagation.asset');
+        const entity = parsed.entities[0]!;
+        expect(entity.playbackRate).to.equal(0);
+        expect(entity.gameData).to.deep.equal({
+            bloomFactor: 1.5,
+            uvAnimationSpeed: 2.0,
+            uvAnimationDirection: [0.0, 0.1],
+            dissolveOnDeath: 3.0,
+        });
+        expect(entity.attaches).to.deep.equal([
+            { locatorName: 'main', entityName: 'effect_entity', group: 'effects' },
+            { locatorName: 'aux', entityName: 'aux_entity', group: 'effects' },
+        ]);
+        const state = entity.states[0]!;
+        expect(state.timeOffset).to.deep.equal([0.25, 0.75]);
+        expect(state.animationBlendTime).to.equal(0.2);
+        expect(state.animationSpeed).to.equal(0.5);
+        expect(state.nextState).to.equal('move');
+        expect(state.propagateState).to.deep.equal({ effects: 'idle_closing', aux: 'aux_idle' });
+        expect(state.chanceByPrevious).to.deep.equal({ idle: 100 });
+        expect(state.chanceDefault).to.equal(1);
     });
 
     it('accepts locator rotation blocks without equals and scalar state animation names', () => {
