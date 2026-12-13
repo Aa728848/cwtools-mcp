@@ -94,7 +94,7 @@ entity = {
         name = "death"
         state_time = 12.5
         looping = no
-        start_event = { node = "engine" particle = "engine_idle" keep_particle = yes trigger_once = yes }
+        start_event = { node = "engine" particle = "engine_idle" keep_particle = yes trigger_once = yes use_parent_nodes = yes }
         event = { time = 2.5 node = "target_locator_1" particle = "small_explosion" trigger_once = yes sound = { soundeffect = "boom" } }
         event = { time = 1 sound = { soundeffect = "sound_only" } }
     }
@@ -102,6 +102,7 @@ entity = {
         const state = parsed.entities[0]!.states[0]!;
         expect(state.stateTime).to.equal(12.5);
         expect(state.particleEvents).to.have.length(2);
+        expect(state.particleEvents[0]!.useParentNodes).to.equal(true);
     });
 
     it('parses state timing, propagation, chance, and attach groups', () => {

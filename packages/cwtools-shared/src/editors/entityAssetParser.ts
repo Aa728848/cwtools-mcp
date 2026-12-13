@@ -65,6 +65,8 @@ export interface StateParticleEvent {
     particle: string;
     keepParticle?: boolean;
     triggerOnce?: boolean;
+    /** `use_parent_nodes = yes`: resolve `node` against the parent entities' nodes. */
+    useParentNodes?: boolean;
     line: number;
 }
 
@@ -248,6 +250,7 @@ function parseStateEventBlock(ctx: ParseCtx, kind: StateParticleEvent['kind']): 
             case 'particle': event.particle = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'keep_particle': event.keepParticle = parseYesNo(ctx); break;
             case 'trigger_once': event.triggerOnce = parseYesNo(ctx); break;
+            case 'use_parent_nodes': event.useParentNodes = parseYesNo(ctx); break;
             default: {
                 const next = peek(ctx);
                 if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
