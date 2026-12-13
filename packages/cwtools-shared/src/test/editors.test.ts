@@ -104,6 +104,36 @@ entity = {
         expect(state.particleEvents).to.have.length(2);
     });
 
+    it('parses state timing, propagation, chance, and attach groups', () => {
+        const parsed = parseAssetFile(`
+entity = {
+    name = "propagation"
+    attach = { name = effects "main" = effect_entity "aux" = aux_entity }
+    state = {
+        name = "idle"
+        time_offset = { 0.25 0.75 }
+        animation_blend_time = 0.2
+        animation_speed = 0.5
+        next_state = "move"
+        propagate_state = { effects = "idle_closing" "aux" = "aux_idle" }
+        chance = { if_current_state = { idle = 100 } default = 1 }
+    }
+}`, 'propagation.asset');
+        const entity = parsed.entities[0]!;
+        expect(entity.attaches).to.deep.equal([
+            { locatorName: 'main', entityName: 'effect_entity', group: 'effects' },
+            { locatorName: 'aux', entityName: 'aux_entity', group: 'effects' },
+        ]);
+        const state = entity.states[0]!;
+        expect(state.timeOffset).to.deep.equal([0.25, 0.75]);
+        expect(state.animationBlendTime).to.equal(0.2);
+        expect(state.animationSpeed).to.equal(0.5);
+        expect(state.nextState).to.equal('move');
+        expect(state.propagateState).to.deep.equal({ effects: 'idle_closing', aux: 'aux_idle' });
+        expect(state.chanceByPrevious).to.deep.equal({ idle: 100 });
+        expect(state.chanceDefault).to.equal(1);
+    });
+
     it('accepts locator rotation blocks without equals and scalar state animation names', () => {
         const parsed = parseAssetFile(`
 entity = {

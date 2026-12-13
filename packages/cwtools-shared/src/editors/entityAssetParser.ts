@@ -25,6 +25,8 @@ export interface AttachDefinition {
     locatorName: string;
     entityName: string;
     getStateFromParent?: boolean;
+    /** `attach = { name = effects ... }`: the group `propagate_state` selects by. */
+    group?: string;
 }
 
 export interface MeshSettingOverride {
@@ -44,6 +46,16 @@ export interface StateDefinition {
     animation?: string;
     stateTime?: number;
     looping?: boolean;
+    /** `time_offset = { start span }`; a scalar is read as `0..value`. */
+    timeOffset?: [number, number];
+    animationBlendTime?: number;
+    animationSpeed?: number;
+    /** `propagate_state = { <attach group> = <child state> }`. */
+    propagateState?: Record<string, string>;
+    nextState?: string;
+    chance?: number;
+    chanceByPrevious?: Record<string, number>;
+    chanceDefault?: number;
 }
 
 export interface StateParticleEvent {
@@ -245,6 +257,62 @@ function parseStateEventBlock(ctx: ParseCtx, kind: StateParticleEvent['kind']): 
     return event.particle ? event : undefined;
 }
 
+function parseNumberPair(ctx: ParseCtx): [number, number] {
+    if (peek(ctx)?.value !== '{') return [0, parseNumber(ctx)];
+    expect(ctx, '{');
+    const start = parseNumber(ctx);
+    const span = parseNumber(ctx);
+    if (peek(ctx)?.value === '}') advance(ctx);
+    return [start, span];
+}
+
+function parsePropagateState(ctx: ParseCtx): Record<string, string> {
+    const result: Record<string, string> = {};
+    expect(ctx, '{');
+    while (peek(ctx) && peek(ctx)!.value !== '}') {
+        const group = advance(ctx)!.value.replace(/"/g, '');
+        if (group === '}') break;
+        if (peek(ctx)?.value === '=') advance(ctx);
+        const state = advance(ctx)?.value.replace(/"/g, '');
+        if (group && state) result[group] = state;
+    }
+    if (peek(ctx)?.value === '}') advance(ctx);
+    return result;
+}
+
+function parseChanceBlock(ctx: ParseCtx, state: StateDefinition): void {
+    if (peek(ctx)?.value !== '{') {
+        state.chance = parseNumber(ctx);
+        return;
+    }
+    expect(ctx, '{');
+    while (peek(ctx) && peek(ctx)!.value !== '}') {
+        const key = advance(ctx)!.value;
+        if (key === '=') continue;
+        if (peek(ctx)?.value !== '=') continue;
+        advance(ctx);
+        if (key === 'if_current_state') {
+            const weights: Record<string, number> = {};
+            expect(ctx, '{');
+            while (peek(ctx) && peek(ctx)!.value !== '}') {
+                const previous = advance(ctx)!.value.replace(/"/g, '');
+                if (previous === '}') break;
+                if (peek(ctx)?.value === '=') advance(ctx);
+                weights[previous] = parseNumber(ctx);
+            }
+            if (peek(ctx)?.value === '}') advance(ctx);
+            state.chanceByPrevious = weights;
+        } else if (key === 'default') {
+            state.chanceDefault = parseNumber(ctx);
+        } else {
+            const next = peek(ctx);
+            if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
+            else advance(ctx);
+        }
+    }
+    if (peek(ctx)?.value === '}') advance(ctx);
+}
+
 function parseStateBlock(ctx: ParseCtx): StateDefinition {
     const state: StateDefinition = { name: '', locators: [], meshSettings: [], particleEvents: [] };
     expect(ctx, '{');
@@ -259,6 +327,12 @@ function parseStateBlock(ctx: ParseCtx): StateDefinition {
             case 'animation': state.animation = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'state_time': state.stateTime = parseNumber(ctx); break;
             case 'looping': state.looping = parseYesNo(ctx); break;
+            case 'time_offset': state.timeOffset = parseNumberPair(ctx); break;
+            case 'animation_blend_time': state.animationBlendTime = parseNumber(ctx); break;
+            case 'animation_speed': state.animationSpeed = parseNumber(ctx); break;
+            case 'propagate_state': state.propagateState = parsePropagateState(ctx); break;
+            case 'next_state': state.nextState = advance(ctx)!.value.replace(/"/g, ''); break;
+            case 'chance': parseChanceBlock(ctx, state); break;
             case 'locator': state.locators.push(parseLocatorBlock(ctx, state.name)); break;
             case 'meshsettings': state.meshSettings.push(parseMeshSettingBlock(ctx)); break;
             case 'event': {
@@ -284,6 +358,7 @@ function parseStateBlock(ctx: ParseCtx): StateDefinition {
 
 function parseAttachBlock(ctx: ParseCtx): AttachDefinition[] {
     const attaches: AttachDefinition[] = [];
+    let group: string | undefined;
     expect(ctx, '{');
     while (peek(ctx) && peek(ctx)!.value !== '}') {
         const locName = advance(ctx)!.value.replace(/"/g, '');
@@ -292,7 +367,13 @@ function parseAttachBlock(ctx: ParseCtx): AttachDefinition[] {
         if (eq?.value !== '=') continue;
         advance(ctx); // skip '='
         const entityName = advance(ctx)!.value.replace(/"/g, '');
-        attaches.push({ locatorName: locName, entityName });
+        if (locName === 'name') {
+            // `attach = { name = effects "main" = the_entity }`: the group the children belong to,
+            // not a locator called "name".
+            group = entityName || undefined;
+            continue;
+        }
+        attaches.push({ locatorName: locName, entityName, group });
     }
     if (peek(ctx)?.value === '}') advance(ctx);
     return attaches;
