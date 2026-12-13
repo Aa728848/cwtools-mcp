@@ -110,6 +110,7 @@ entity = {
 entity = {
     name = "propagation"
     playback_rate = 0
+    game_data = { bloom_factor = 1.5 uv_animation_speed = 2.0 uv_animation_direction = { 0.0 0.1 } dissolve_on_death = 3.0 }
     attach = { name = effects "main" = effect_entity "aux" = aux_entity }
     state = {
         name = "idle"
@@ -123,6 +124,12 @@ entity = {
 }`, 'propagation.asset');
         const entity = parsed.entities[0]!;
         expect(entity.playbackRate).to.equal(0);
+        expect(entity.gameData).to.deep.equal({
+            bloomFactor: 1.5,
+            uvAnimationSpeed: 2.0,
+            uvAnimationDirection: [0.0, 0.1],
+            dissolveOnDeath: 3.0,
+        });
         expect(entity.attaches).to.deep.equal([
             { locatorName: 'main', entityName: 'effect_entity', group: 'effects' },
             { locatorName: 'aux', entityName: 'aux_entity', group: 'effects' },

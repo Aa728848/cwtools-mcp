@@ -70,12 +70,23 @@ export interface StateParticleEvent {
     line: number;
 }
 
+/** The shader-facing fields of an entity's `game_data` block. */
+export interface EntityGameData {
+    bloomFactor?: number;
+    uvAnimationSpeed?: number;
+    /** `uv_animation_direction = { x y }` -- two components, unlike other vectors. */
+    uvAnimationDirection?: [number, number];
+    /** `ShipVars.b` for the dissolve families. */
+    dissolveOnDeath?: number;
+}
+
 export interface EntityDefinition {
     name: string;
     pdxmesh?: string;
     scale?: number;
     /** Entity-level animation rate; multiplied by the state's `animation_speed`. */
     playbackRate?: number;
+    gameData?: EntityGameData;
     defaultState?: string;
     states: StateDefinition[];
     locators: LocatorOverride[];
@@ -413,6 +424,30 @@ function parseAnimationBlock(ctx: ParseCtx): { id: string; type: string } {
     return anim;
 }
 
+function parseGameDataBlock(ctx: ParseCtx): EntityGameData {
+    const data: EntityGameData = {};
+    expect(ctx, '{');
+    while (peek(ctx) && peek(ctx)!.value !== '}') {
+        const key = advance(ctx)!.value;
+        if (key === '=') continue;
+        if (peek(ctx)?.value !== '=') continue;
+        advance(ctx);
+        switch (key) {
+            case 'bloom_factor': data.bloomFactor = parseNumber(ctx); break;
+            case 'uv_animation_speed': data.uvAnimationSpeed = parseNumber(ctx); break;
+            case 'uv_animation_direction': data.uvAnimationDirection = parseNumberPair(ctx); break;
+            case 'dissolve_on_death': data.dissolveOnDeath = parseNumber(ctx); break;
+            default: {
+                const next = peek(ctx);
+                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
+                else advance(ctx);
+            }
+        }
+    }
+    expect(ctx, '}');
+    return data;
+}
+
 function parseEntityBlock(ctx: ParseCtx, filePath: string): EntityDefinition {
     const startLine = peek(ctx)?.line ?? 0;
     const entity: EntityDefinition = {
@@ -432,6 +467,7 @@ function parseEntityBlock(ctx: ParseCtx, filePath: string): EntityDefinition {
             case 'clone': entity.clone = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'scale': entity.scale = parseNumber(ctx); break;
             case 'playback_rate': entity.playbackRate = parseNumber(ctx); break;
+            case 'game_data': entity.gameData = parseGameDataBlock(ctx); break;
             case 'default_state': entity.defaultState = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'locator': entity.locators.push(parseLocatorBlock(ctx)); break;
             case 'state': entity.states.push(parseStateBlock(ctx)); break;
