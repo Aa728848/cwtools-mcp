@@ -72,6 +72,8 @@ export interface EntityDefinition {
     name: string;
     pdxmesh?: string;
     scale?: number;
+    /** Entity-level animation rate; multiplied by the state's `animation_speed`. */
+    playbackRate?: number;
     defaultState?: string;
     states: StateDefinition[];
     locators: LocatorOverride[];
@@ -426,6 +428,7 @@ function parseEntityBlock(ctx: ParseCtx, filePath: string): EntityDefinition {
             case 'pdxmesh': entity.pdxmesh = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'clone': entity.clone = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'scale': entity.scale = parseNumber(ctx); break;
+            case 'playback_rate': entity.playbackRate = parseNumber(ctx); break;
             case 'default_state': entity.defaultState = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'locator': entity.locators.push(parseLocatorBlock(ctx)); break;
             case 'state': entity.states.push(parseStateBlock(ctx)); break;

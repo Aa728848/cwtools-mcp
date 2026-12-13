@@ -108,6 +108,7 @@ entity = {
         const parsed = parseAssetFile(`
 entity = {
     name = "propagation"
+    playback_rate = 0
     attach = { name = effects "main" = effect_entity "aux" = aux_entity }
     state = {
         name = "idle"
@@ -120,6 +121,7 @@ entity = {
     }
 }`, 'propagation.asset');
         const entity = parsed.entities[0]!;
+        expect(entity.playbackRate).to.equal(0);
         expect(entity.attaches).to.deep.equal([
             { locatorName: 'main', entityName: 'effect_entity', group: 'effects' },
             { locatorName: 'aux', entityName: 'aux_entity', group: 'effects' },
