@@ -9,6 +9,7 @@
  */
 import { TokenType, tokenize, type Token } from '../pdxTokenizer';
 import { parseAssetFile, parseGfxFile } from '../entityAssetParser';
+import { normalizeInlineScriptKey, resolveInlineText } from './targetWeightExtract';
 
 // ── Contract ─────────────────────────────────────────────────────────────────
 
@@ -80,6 +81,12 @@ const MAX_CLONE_DEPTH = 8;
 
 /** Caps attach chains so a cyclic or overly deep attachment graph cannot loop. */
 const MAX_ATTACH_DEPTH = 4;
+
+/** Caps nested inline_script expansion so a malformed self-referencing script cannot recurse forever. */
+const MAX_INLINE_SCRIPT_DEPTH = 8;
+
+/** Caps how many inline_script invocations one catalog load will expand. */
+const MAX_INLINE_SCRIPT_EXPANSIONS = 5000;
 
 /** A block carrying an icon counts as a ship size when it has one of these. */
 const SHIP_SIZE_MARKERS = ['section_slots', 'entity', 'class', 'is_space_station'];
@@ -368,16 +375,251 @@ function isAffirmative(value: string | undefined): boolean {
     return value !== undefined && value.toLowerCase() === 'yes';
 }
 
-function parseSectionTemplates(content: string, filePath: string, warnings: string[]): ShipSectionTemplateInfo[] {
+interface InlineScriptField {
+    name: string;
+    text: string;
+}
+
+interface InlineScriptCall {
+    script: string;
+    params: ReadonlyMap<string, string>;
+}
+
+interface InlineScriptTemplate {
+    fields: readonly InlineScriptField[];
+    calls: readonly InlineScriptCall[];
+}
+
+interface InlineScriptExpansionContext {
+    templates: ReadonlyMap<string, InlineScriptTemplate>;
+    warnings: string[];
+    memo: Map<string, Map<string, string[]>>;
+    active: Set<string>;
+    remaining: number;
+}
+
+/** The only section-template fields the ship-icon resolver consumes. */
+const INLINE_SECTION_FIELDS: ReadonlySet<string> = new Set([
+    'key', 'ship_size', 'fits_on_slot', 'entity', 'compatible_with_all_ship_sizes',
+]);
+
+interface RawScalarAssignment { kind: 'scalar'; name: string; text: string; }
+interface RawBlockAssignment { kind: 'block'; name: string; start: number; end: number; }
+type RawAssignment = RawScalarAssignment | RawBlockAssignment;
+
+/**
+ * Top-level assignments with their RHS kept as source text. Unlike readFields this
+ * also works for inline script templates: the normal tokenizer drops '$', so a
+ * value such as `ship_size = $Ship_Size$_$Name$` has to be sliced from the source.
+ */
+function readRawAssignments(content: string, tokens: readonly Token[], from: number, to: number): RawAssignment[] {
+    const assignments: RawAssignment[] = [];
+    const limit = Math.min(to, tokens.length);
+    let index = Math.max(0, from);
+    while (index < limit) {
+        const nameToken = tokens[index];
+        const equals = tokens[index + 1];
+        const value = tokens[index + 2];
+        if (nameToken === undefined || equals === undefined || value === undefined ||
+            equals.type !== TokenType.Equals) {
+            index += 1;
+            continue;
+        }
+        const name = normalizeKey(nameToken.value);
+        if (value.type === TokenType.LBrace) {
+            const close = findBlockEnd(tokens, index + 2, limit);
+            if (close < 0) break;
+            assignments.push({ kind: 'block', name, start: index + 3, end: close });
+            index = close + 1;
+            continue;
+        }
+        // An unquoted $PARAM$ is several tokens after the tokenizer drops '$'. Consumers
+        // also put several scalar assignments on one line (single-line inline_script),
+        // so stop at the next key = pair instead of relying on line boundaries.
+        let lastIndex = index + 2;
+        while (lastIndex + 1 < limit) {
+            const next = tokens[lastIndex + 1];
+            const afterNext = tokens[lastIndex + 2];
+            if (next === undefined) break;
+            if (next.type === TokenType.LBrace || next.type === TokenType.RBrace || next.type === TokenType.Equals) break;
+            if (afterNext !== undefined && afterNext.type === TokenType.Equals) break;
+            lastIndex += 1;
+        }
+        const last = tokens[lastIndex];
+        if (last === undefined) break;
+        // Slice to the next token's start, not the last token's end: trailing '$'
+        // is skipped by the tokenizer but belongs to the placeholder.
+        const nextToken = tokens[lastIndex + 1];
+        const rawEnd = nextToken === undefined ? content.length : nextToken.startOffset;
+        let raw = content.slice(equals.endOffset, rawEnd).split(/\r?\n/, 1)[0] ?? '';
+        const hash = raw.indexOf('#');
+        if (hash >= 0) raw = raw.slice(0, hash);
+        assignments.push({ kind: 'scalar', name, text: unquote(raw.trim()) });
+        index = lastIndex + 1;
+    }
+    return assignments;
+}
+
+/** Reads one inline_script call block: its script reference and raw parameter bindings. */
+function readInlineScriptCall(content: string, tokens: readonly Token[], block: BlockField): InlineScriptCall | undefined {
+    let script = '';
+    const params = new Map<string, string>();
+    for (const assignment of readRawAssignments(content, tokens, block.start, block.end)) {
+        if (assignment.kind !== 'scalar' || assignment.name === '') continue;
+        if (assignment.name === 'script') {
+            if (script === '') script = assignment.text;
+        } else if (!params.has(assignment.name)) {
+            params.set(assignment.name, assignment.text);
+        }
+    }
+    return script.trim() === '' ? undefined : { script, params };
+}
+
+/**
+ * Parses a common/inline_scripts/*.txt fragment into top-level scalar bindings and
+ * nested calls. The template is a raw block body, not a named top-level block.
+ */
+function parseInlineScriptTemplate(content: string): InlineScriptTemplate {
+    const tokens = tokenize(content);
+    const fields: InlineScriptField[] = [];
+    const calls: InlineScriptCall[] = [];
+    for (const assignment of readRawAssignments(content, tokens, 0, tokens.length)) {
+        if (assignment.kind === 'scalar') {
+            if (INLINE_SECTION_FIELDS.has(assignment.name)) fields.push({ name: assignment.name, text: assignment.text });
+            continue;
+        }
+        if (assignment.name === 'inline_script') {
+            const call = readInlineScriptCall(content, tokens, assignment);
+            if (call !== undefined) calls.push(call);
+        }
+    }
+    return { fields, calls };
+}
+
+function addInlineScriptWarning(context: InlineScriptExpansionContext, message: string): void {
+    if (!context.warnings.includes(message)) context.warnings.push(message);
+}
+
+function inlineScriptSignature(script: string, params: ReadonlyMap<string, string>): string {
+    const sorted = [...params.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    return script + '|' + sorted.map(([name, value]) => name + '=' + value).join('&');
+}
+
+function mergeInlineFields(target: Map<string, string[]>, source: ReadonlyMap<string, string[]>): void {
+    for (const [name, values] of source) {
+        const existing = target.get(name);
+        if (existing === undefined) target.set(name, [...values]);
+        else existing.push(...values);
+    }
+}
+
+/** Expands one inline_script call (recursively) to its relevant, parameter-substituted fields. */
+function expandInlineScriptCall(
+    call: InlineScriptCall,
+    context: InlineScriptExpansionContext,
+    depth: number,
+    filePath: string,
+): Map<string, string[]> {
+    const result = new Map<string, string[]>();
+    const scriptName = resolveInlineText(call.script, call.params);
+    if (scriptName === undefined || scriptName === '') return result;
+    const script = normalizeInlineScriptKey(scriptName);
+    const template = context.templates.get(script);
+    if (template === undefined) {
+        addInlineScriptWarning(context, `${filePath}: inline_script '${scriptName}' not found`);
+        return result;
+    }
+    const signature = inlineScriptSignature(script, call.params);
+    const cached = context.memo.get(signature);
+    if (cached !== undefined) return cached;
+    if (depth > MAX_INLINE_SCRIPT_DEPTH) {
+        addInlineScriptWarning(context, `${filePath}: inline_script '${script}' exceeds the nesting limit`);
+        return result;
+    }
+    if (context.active.has(signature)) {
+        addInlineScriptWarning(context, `${filePath}: inline_script '${script}' has a recursive reference`);
+        return result;
+    }
+    if (context.remaining <= 0) {
+        addInlineScriptWarning(context, `${filePath}: inline_script expansion stopped after ${MAX_INLINE_SCRIPT_EXPANSIONS} calls`);
+        return result;
+    }
+    context.active.add(signature);
+    context.remaining -= 1;
+    try {
+        for (const field of template.fields) {
+            const value = resolveInlineText(field.text, call.params);
+            if (value === undefined || value === '') continue;
+            const existing = result.get(field.name);
+            if (existing === undefined) result.set(field.name, [value]);
+            else existing.push(value);
+        }
+        for (const nested of template.calls) {
+            const nestedName = resolveInlineText(nested.script, call.params);
+            if (nestedName === undefined || nestedName === '') continue;
+            const nestedParams = new Map<string, string>();
+            for (const [name, value] of nested.params) {
+                const resolved = resolveInlineText(value, call.params);
+                if (resolved !== undefined) nestedParams.set(name, resolved);
+            }
+            mergeInlineFields(result, expandInlineScriptCall(
+                { script: nestedName, params: nestedParams }, context, depth + 1, filePath,
+            ));
+        }
+        context.memo.set(signature, result);
+        return result;
+    } finally {
+        context.active.delete(signature);
+    }
+}
+
+/** Field bindings produced by every direct inline_script child block of a section template. */
+function expandInlineSectionFields(
+    content: string,
+    tokens: readonly Token[],
+    fields: FieldMap,
+    context: InlineScriptExpansionContext,
+    filePath: string,
+): Map<string, string[]> {
+    const result = new Map<string, string[]>();
+    for (const value of fields.get('inline_script') ?? []) {
+        if (value.kind !== 'block') continue;
+        const call = readInlineScriptCall(content, tokens, value);
+        if (call === undefined) continue;
+        mergeInlineFields(result, expandInlineScriptCall(call, context, 0, filePath));
+    }
+    return result;
+}
+
+function firstEffectiveScalar(fields: FieldMap, inlineFields: ReadonlyMap<string, string[]>, name: string): string | undefined {
+    return firstScalar(fields, name) ?? inlineFields.get(name)?.[0];
+}
+
+/** Explicit fields stay authoritative; inline fields only supply a field that is absent at the call site. */
+function effectiveScalars(fields: FieldMap, inlineFields: ReadonlyMap<string, string[]>, name: string): string[] {
+    const direct = allScalars(fields, name);
+    if (direct.length > 0) return direct;
+    return inlineFields.get(name) ?? [];
+}
+
+function parseSectionTemplates(
+    content: string,
+    filePath: string,
+    warnings: string[],
+    inlineContext?: InlineScriptExpansionContext,
+): ShipSectionTemplateInfo[] {
     const tokens = tokenize(content);
     const templates: ShipSectionTemplateInfo[] = [];
     for (const block of enumerateBlocks(tokens, 0, tokens.length)) {
         if (block.rawKey.toLowerCase() !== 'ship_section_template') continue;
         const fields = readFields(tokens, block.bodyStart, block.bodyEnd);
-        const key = firstScalar(fields, 'key');
-        const slot = firstScalar(fields, 'fits_on_slot');
-        const entity = firstScalar(fields, 'entity');
-        const shipSizes = allScalars(fields, 'ship_size').filter((value) => value !== '');
+        const inlineFields = inlineContext === undefined
+            ? new Map<string, string[]>()
+            : expandInlineSectionFields(content, tokens, fields, inlineContext, filePath);
+        const key = firstEffectiveScalar(fields, inlineFields, 'key');
+        const slot = firstEffectiveScalar(fields, inlineFields, 'fits_on_slot');
+        const entity = firstEffectiveScalar(fields, inlineFields, 'entity');
+        const shipSizes = effectiveScalars(fields, inlineFields, 'ship_size').filter((value) => value !== '');
         if (key === undefined || key === '' || slot === undefined || slot === '' ||
             entity === undefined || entity === '') {
             warnings.push(`${filePath}: ship section template is missing one of key/fits_on_slot/entity`);
@@ -386,7 +628,7 @@ function parseSectionTemplates(content: string, filePath: string, warnings: stri
         if (shipSizes.length === 0) {
             // grand_archive.txt's mutation_section has no ship_size and declares
             // compatible_with_all_ship_sizes = yes instead: it fits every size.
-            if (!isAffirmative(firstScalar(fields, 'compatible_with_all_ship_sizes'))) {
+            if (!isAffirmative(firstEffectiveScalar(fields, inlineFields, 'compatible_with_all_ship_sizes'))) {
                 warnings.push(`${filePath}: ship section template is missing one of key/ship_size/fits_on_slot/entity`);
                 continue;
             }
@@ -686,14 +928,45 @@ export async function loadShipIconCatalog(source: ShipIconDataSource): Promise<S
         }
     }
 
+    const sectionFiles: Array<{ path: string; content: string }> = [];
+    for (const path of sectionPaths) {
+        const content = await readTextSafely(source, path);
+        if (content !== undefined) sectionFiles.push({ path, content });
+    }
+
+    // Inline scripts are fragments addressed by path relative to common/inline_scripts.
+    // Vanilla has no inline_script in section_templates; only pay for the extra scan
+    // when a loaded section template actually calls one. Parse templates once;
+    // individual call sites still resolve their own parameters.
+    const inlineScriptTemplates = new Map<string, InlineScriptTemplate>();
+    if (sectionFiles.some((file) => file.content.includes('inline_script'))) {
+        const inlineScriptPaths = await walker.collect('common/inline_scripts', ['.txt']);
+        for (const path of inlineScriptPaths) {
+            const content = await readTextSafely(source, path);
+            if (content === undefined) continue;
+            const prefix = 'common/inline_scripts/';
+            const relative = path.toLowerCase().startsWith(prefix) ? path.slice(prefix.length) : path;
+            try {
+                inlineScriptTemplates.set(normalizeInlineScriptKey(relative), parseInlineScriptTemplate(content));
+            } catch {
+                catalog.warnings.push(`${path}: inline script definitions could not be parsed`);
+            }
+        }
+    }
+    const inlineContext: InlineScriptExpansionContext = {
+        templates: inlineScriptTemplates,
+        warnings: catalog.warnings,
+        memo: new Map(),
+        active: new Set(),
+        remaining: MAX_INLINE_SCRIPT_EXPANSIONS,
+    };
+
     // Templates that fit every ship size are held back and appended after all
     // size-specific candidates, so the default pick (the first candidate) of any
     // size that already resolves does not change, whatever the file order is.
     const universalTemplates: ShipSectionTemplateInfo[] = [];
-    for (const path of sectionPaths) {
-        const content = await readTextSafely(source, path);
-        if (content === undefined) continue;
-        for (const template of parseSectionTemplates(content, path, catalog.warnings)) {
+    for (const file of sectionFiles) {
+        for (const template of parseSectionTemplates(file.content, file.path, catalog.warnings, inlineContext)) {
             if (template.shipSize === '') {
                 universalTemplates.push(template);
                 continue;
