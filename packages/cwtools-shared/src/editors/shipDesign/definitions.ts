@@ -22,6 +22,7 @@ import {
     resolveInlineText,
     evaluateInlineExpression,
     type ExtractedWeaponTargeting,
+    type InlineScriptCall,
     type InlineScriptSourceGroup,
     type InlineScriptTemplate,
 } from './targetWeightExtract';
@@ -99,6 +100,7 @@ export interface ShipDesignComponentDefinition {
     kind: 'weapon' | 'utility' | 'strike_craft' | 'unknown';
     size: string;
     weaponType?: string;
+    tags?: string[];
     componentSet?: string;
     icon?: string;
     iconFrame?: number;
@@ -384,17 +386,102 @@ function parseInlineGeneralFields(text: string): Map<string, string> {
     return fields;
 }
 
+function parseInlineTagBlocks(text: string): string[] {
+    const tags: string[] = [];
+    const stripped = text.replace(/#[^\r\n]*/g, '');
+    const header = /\btags\s*=\s*\{/gi;
+    let match: RegExpExecArray | null;
+    while ((match = header.exec(stripped)) !== null) {
+        const start = match.index + match[0].length;
+        // 仅读取顶层 tags 块（排除嵌套块里的 tags）
+        let outerDepth = 0;
+        for (let i = 0; i < match.index; i++) {
+            const ch = stripped[i];
+            if (ch === '{') outerDepth++;
+            else if (ch === '}') outerDepth = Math.max(0, outerDepth - 1);
+        }
+        if (outerDepth !== 0) continue;
+        let depth = 1;
+        let end = start;
+        while (end < stripped.length && depth > 0) {
+            const ch = stripped[end];
+            if (ch === '{') depth++;
+            else if (ch === '}') depth--;
+            end++;
+        }
+        const body = stripped.slice(start, Math.max(start, end - 1));
+        const itemPattern = /"([^"]+)"|([^\s{}]+)/g;
+        let item: RegExpExecArray | null;
+        while ((item = itemPattern.exec(body)) !== null) {
+            const token = (item[1] ?? item[2] ?? '').trim();
+            if (token) tags.push(token);
+        }
+        header.lastIndex = end;
+    }
+    return tags;
+}
+
+const STANDARD_WEAPON_TYPES = new Set([
+    'weapon_type_energy',
+    'weapon_type_kinetic',
+    'weapon_type_explosive',
+]);
+
+const MAX_INLINE_TAG_DEPTH = 4;
+
+function pickWeaponType(tags: readonly string[]): string | undefined {
+    const standard = tags.find(tag => STANDARD_WEAPON_TYPES.has(key(tag)));
+    if (standard) return standard;
+    return tags.find(tag => key(tag).startsWith('weapon_type_'));
+}
+
+function collectInlineTags(
+    call: InlineScriptCall,
+    registry: ReadonlyMap<string, InlineScriptTemplate>,
+    tagRegistry: ReadonlyMap<string, readonly string[]>,
+    outerParams: ReadonlyMap<string, string>,
+    visited: Set<string>,
+    depth: number,
+): string[] {
+    if (depth > MAX_INLINE_TAG_DEPTH) return [];
+    const resolvedScript = resolveInlineText(call.script, outerParams);
+    if (!resolvedScript) return [];
+    const scriptKey = normalizeInlineScriptKey(resolvedScript);
+    if (visited.has(scriptKey)) return [];
+    visited.add(scriptKey);
+    try {
+        const mergedParams = new Map<string, string>(outerParams);
+        for (const [param, raw] of call.params) {
+            mergedParams.set(key(param), resolveInlineText(raw, outerParams) ?? raw);
+        }
+        const tags: string[] = [];
+        for (const rawTag of tagRegistry.get(scriptKey) ?? []) {
+            const resolved = resolveInlineText(rawTag, mergedParams);
+            if (resolved && !resolved.includes('$')) tags.push(resolved);
+        }
+        const template = registry.get(scriptKey);
+        for (const nested of template?.nested ?? []) {
+            tags.push(...collectInlineTags(nested, registry, tagRegistry, mergedParams, visited, depth + 1));
+        }
+        return tags;
+    } finally {
+        visited.delete(scriptKey);
+    }
+}
+
 interface InlineComponentDetails {
     size?: string;
     icon?: string;
     componentSet?: string;
     power?: DefinitionNumber;
+    tags?: string[];
 }
 
 function resolveInlineComponentDetails(
     entry: ExtractedWeaponTargeting,
     registry: ReadonlyMap<string, InlineScriptTemplate>,
     fieldRegistry: ReadonlyMap<string, ReadonlyMap<string, string>>,
+    tagRegistry: ReadonlyMap<string, readonly string[]>,
     variables: ReadonlyMap<string, number>,
 ): InlineComponentDetails {
     const call = entry.inlineCalls?.[0];
@@ -405,11 +492,16 @@ function resolveInlineComponentDetails(
         resolveInlineText(fields.get(field) ?? template?.bindings.get(field), call.params);
     const rawPower = fields.get('power') ?? template?.bindings.get('power');
     const power = rawPower === undefined ? undefined : evaluateInlineExpression(rawPower, call.params, variables);
+    const tags: string[] = [];
+    for (const inlineCall of entry.inlineCalls ?? []) {
+        tags.push(...collectInlineTags(inlineCall, registry, tagRegistry, new Map(), new Set(), 0));
+    }
     return {
         size: inlineText('size'),
         icon: inlineText('icon'),
         componentSet: inlineText('component_set'),
         power: power === undefined ? undefined : { raw: rawPower ?? '', value: power },
+        tags: tags.length > 0 ? tags : undefined,
     };
 }
 
@@ -423,12 +515,24 @@ function parseComponent(
     if (!componentKey) return undefined;
     const damage = firstDefinitionBlock(block.fields, 'damage_per_day');
     const damageRange = damage ? firstDefinitionBlock(damage.fields, 'damage') : undefined;
+    const tags: string[] = [];
+    const seenTags = new Set<string>();
+    for (const tag of [
+        ...definitionBlocks(block.fields, 'tags').flatMap(item => definitionItems(item)),
+        ...(inlineDetails?.tags ?? []),
+    ]) {
+        const folded = key(tag);
+        if (!seenTags.has(folded)) {
+            seenTags.add(folded);
+            tags.push(tag);
+        }
+    }
     return {
         key: componentKey,
         kind: componentKind(block.key),
         size: definitionString(block.fields, 'size') ?? inlineDetails?.size ?? '',
-        weaponType: definitionItems(firstDefinitionBlock(block.fields, 'tags'))
-            .find(tag => key(tag).startsWith('weapon_type_')),
+        weaponType: pickWeaponType(tags),
+        tags: tags.length > 0 ? tags : undefined,
         componentSet: definitionString(block.fields, 'component_set') ?? inlineDetails?.componentSet,
         icon: definitionString(block.fields, 'icon') ?? inlineDetails?.icon,
         iconFrame: definitionNumber(block.fields, 'icon_frame', variables)?.value,
@@ -580,14 +684,15 @@ export async function loadShipDesignCatalog(source: ShipIconDataSource): Promise
     }
     const inlineGroups: InlineScriptSourceGroup[] = [];
     const inlineFieldRegistry = new Map<string, Map<string, string>>();
+    const inlineTagRegistry = new Map<string, string[]>();
     for (const file of [...(groups.get('common/inline_scripts') ?? [])].reverse()) {
-        inlineFieldRegistry.set(
-            normalizeInlineScriptKey(file.path.replace(/^common\/inline_scripts\//i, '')),
-            parseInlineGeneralFields(file.content),
-        );
+        const scriptKey = normalizeInlineScriptKey(file.path.replace(/^common\/inline_scripts\//i, ''));
+        inlineFieldRegistry.set(scriptKey, parseInlineGeneralFields(file.content));
+        const tags = parseInlineTagBlocks(file.content);
+        if (tags.length > 0) inlineTagRegistry.set(scriptKey, tags);
         inlineGroups.push({
             source: 'workspace',
-            file: normalizeInlineScriptKey(file.path.replace(/^common\/inline_scripts\//i, '')),
+            file: scriptKey,
             template: parseInlineScriptTemplate(file.content),
         });
     }
@@ -616,7 +721,7 @@ export async function loadShipDesignCatalog(source: ShipIconDataSource): Promise
                 if (!inlineKey) catalog.warnings.push(file.path + ': unable to resolve inline component key for ' + field.key + '.');
             }
             const inlineEntry = inlineKey ? inlineIds[inlineIndex - 1] : undefined;
-            const inlineDetails = inlineEntry ? resolveInlineComponentDetails(inlineEntry, inlineRegistry, inlineFieldRegistry, fileVariables(file)) : undefined;
+            const inlineDetails = inlineEntry ? resolveInlineComponentDetails(inlineEntry, inlineRegistry, inlineFieldRegistry, inlineTagRegistry, fileVariables(file)) : undefined;
             const component = parseComponent(field, fileVariables(file), inlineKey, inlineDetails);
             if (component) {
                 component.sourceFile = file.path;

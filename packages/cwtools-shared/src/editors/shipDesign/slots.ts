@@ -449,8 +449,9 @@ export function buildShipDesignView(
             const component = lookupShipDesignComponent(catalog, slot.selected);
             if (!component) continue;
             const template = lookupShipDesignSlotTemplate(catalog, slot.template);
-            const requestedEntity = component.weaponType && template
-                ? template.entities[key(component.weaponType)]
+            const requestedEntity = template
+                ? ((component.weaponType ? template.entities[key(component.weaponType)] : undefined)
+                    ?? component.tags?.map(tag => template.entities[key(tag)]).find(Boolean))
                 : undefined;
             if (!requestedEntity) {
                 diagnostics.push({
