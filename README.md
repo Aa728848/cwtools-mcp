@@ -30,9 +30,12 @@ with `--standalone`.
 
 Both modes require reliable Paradox/CWT evidence. A lone `common/` directory or a
 generic `metadata.json` is not enough. Unsupported or ambiguous workspaces expose
-no tools/resources and never spawn an LSP. If the game is unknown, Standalone uses
+no tools and never spawn an LSP, but keep the bundled Stellaris skills available
+through MCP resources. If the game is unknown, Standalone uses
 generic `paradox` mode rather than assuming Stellaris. CWT-only workspaces expose
-only the seven document/navigation/diagnostic tools that work without a game model.
+only the seven document/navigation/diagnostic tools that work without a game model;
+skill resources remain available. The npm package bundles the skills, so other
+workspaces do not need local copies.
 
 ### Setup
 
@@ -115,9 +118,11 @@ Antigravity）桥接进已激活的 VS Code 兼容宿主，复用 IDE 已有的 
 显式启用。
 
 两种模式都要求可靠的 Paradox/CWT 证据。单独一个 `common/` 或通用
-`metadata.json` 不足以启用。非支持或歧义工作区不披露工具/资源，也不会启动
-LSP。无法确定游戏时，Standalone 使用通用 `paradox` 模式而不是假定 Stellaris。
-CWT-only 工作区只暴露无需游戏模型即可工作的七个文档、导航与诊断工具。
+`metadata.json` 不足以启用。非支持或歧义工作区不披露工具，也不会启动 LSP，但仍
+通过 MCP Resources 提供内置 Stellaris 技能。无法确定游戏时，Standalone 使用通用
+`paradox` 模式而不是假定 Stellaris。CWT-only 工作区只暴露无需游戏模型即可工作的
+七个文档、导航与诊断工具，技能资源仍然可用。npm 包内置这些技能，其他工作区无需
+本地副本。
 
 ### 接入
 

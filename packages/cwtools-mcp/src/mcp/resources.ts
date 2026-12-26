@@ -8,7 +8,15 @@ import {
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { BUNDLED_SKILLS } from '../generated/bundledSkills';
 
+const SKILL_RESOURCE_PREFIX = 'cwtools://skills/';
+export const SKILL_RESOURCE_INSTRUCTIONS = [
+  'Stellaris domain playbooks are built into this MCP server and do not depend on the workspace.',
+  'Read cwtools://skills/catalog for their names and descriptions. Read only the relevant',
+  'cwtools://skills/<name> body when that domain task arises. Relative links between skill',
+  'documents refer to sibling cwtools://skills/<name> resources.',
+].join('\n');
 export const RESOURCE_URIS = [
   'cwtools://knowledge/game',
   'cwtools://knowledge/diagnostic-routing',
@@ -50,33 +58,22 @@ export function listResources(host?: HostServices) {
       description: 'Freshness, domains, counts, and fingerprints for the initialize_project semantic knowledge pack.',
       mimeType: 'application/json',
     },
-    {
-      uri: 'cwtools://skills/catalog',
-      name: 'CWTools Paradox skills catalog',
-      description: 'Catalog of workspace and user Paradox modding skills exposed as cwtools://skills/<name> resources.',
-      mimeType: 'application/json',
-    },
   ];
 
-  if (host?.projectSupported === false) return [];
+  const skills = listSkillResources(host?.workspaceRoot);
+  if (host?.projectSupported === false) return skills;
   if (host?.projectKind === 'cwt-only') {
-    return base.filter(resource => resource.uri === 'cwtools://knowledge/diagnostic-routing');
+    return [
+      ...base.filter(resource => resource.uri === 'cwtools://knowledge/diagnostic-routing'),
+      ...skills,
+    ];
   }
-  if (host?.workspaceRoot) {
-    for (const skill of discoverSkills(host.workspaceRoot)) {
-      base.push({
-        uri: `cwtools://skills/${encodeURIComponent(skill.name)}`,
-        name: `Paradox Skill: ${skill.name}`,
-        description: skill.description || `Paradox modding skill ${skill.name}`,
-        mimeType: 'text/markdown',
-      });
-    }
-  }
-
-  return base;
+  return [...base, ...skills];
 }
 
 export async function readResource(host: HostServices, uri: string) {
+  const skill = readSkillResource(host.workspaceRoot, uri);
+  if (skill) return skill;
   if (host.projectSupported === false
     || (host.projectKind === 'cwt-only' && uri !== 'cwtools://knowledge/diagnostic-routing')) {
     const code = host.projectKind === 'ambiguous'
@@ -90,34 +87,6 @@ export async function readResource(host: HostServices, uri: string) {
       }],
     };
   }
-  if (uri.startsWith('cwtools://skills/') && uri !== 'cwtools://skills/catalog') {
-    const skillName = decodeURIComponent(uri.slice('cwtools://skills/'.length));
-    const found = discoverSkills(host.workspaceRoot).find(entry => entry.name === skillName);
-    if (found && fs.existsSync(found.filePath)) {
-      return {
-        contents: [
-          {
-            uri,
-            mimeType: 'text/markdown',
-            text: `${fs.readFileSync(found.filePath, 'utf8').trim()}\n`,
-          },
-        ],
-      };
-    }
-    return {
-      contents: [
-        {
-          uri,
-          mimeType: 'application/json',
-          text: `${JSON.stringify({
-            status: 'error',
-            error: { code: 'skill_not_found', message: `Unknown CWTools skill: ${skillName}` },
-          }, null, 2)}\n`,
-        },
-      ],
-    };
-  }
-
   const data = await readResourceData(host, uri);
   return {
     contents: [
@@ -133,11 +102,12 @@ export async function readResource(host: HostServices, uri: string) {
 interface DiscoveredSkill {
   name: string;
   description: string;
-  source: 'project' | 'user';
-  filePath: string;
+  source: 'built-in' | 'project' | 'user';
+  filePath?: string;
+  markdown?: string;
 }
 
-function discoverSkills(workspaceRoot: string): DiscoveredSkill[] {
+function discoverSkills(workspaceRoot?: string): DiscoveredSkill[] {
   const roots: Array<{ dir: string; source: 'project' | 'user' }> = [];
   if (workspaceRoot) {
     roots.push({ dir: path.join(workspaceRoot, '.agents', 'skills'), source: 'project' });
@@ -148,7 +118,10 @@ function discoverSkills(workspaceRoot: string): DiscoveredSkill[] {
     roots.push({ dir: path.join(home, '.cwtools', 'skills'), source: 'user' });
   }
 
-  const byName = new Map<string, DiscoveredSkill>();
+  const byName = new Map<string, DiscoveredSkill>(BUNDLED_SKILLS.map(skill => [
+    skill.name,
+    { name: skill.name, description: skill.description, source: 'built-in', markdown: skill.markdown },
+  ]));
   for (const root of roots) {
     if (!fs.existsSync(root.dir)) continue;
     let entries: fs.Dirent[] = [];
@@ -167,9 +140,9 @@ function discoverSkills(workspaceRoot: string): DiscoveredSkill[] {
       } catch {
         continue;
       }
-      const descMatch = raw.match(/^description\s*:\s*(.+)$/m);
-      const description = descMatch ? descMatch[1]!.trim().replace(/^['"]|['"]$/g, '') : `Paradox skill ${entry.name}`;
-      if (!byName.has(entry.name)) {
+      const description = readSkillDescription(raw, `Paradox skill ${entry.name}`);
+      const existing = byName.get(entry.name);
+      if (!existing || existing.source === 'built-in') {
         byName.set(entry.name, {
           name: entry.name,
           description,
@@ -181,6 +154,104 @@ function discoverSkills(workspaceRoot: string): DiscoveredSkill[] {
   }
 
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function readSkillDescription(raw: string, fallback: string): string {
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw)?.[1];
+  if (!frontmatter) return fallback;
+  const lines = frontmatter.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index++) {
+    const match = /^description\s*:\s*(.*)$/.exec(lines[index] ?? '');
+    if (!match) continue;
+    const value = (match[1] ?? '').trim();
+    if (/^[>|][+-]?$/.test(value)) {
+      const parts: string[] = [];
+      while (index + 1 < lines.length && /^\s+/.test(lines[index + 1] ?? '')) {
+        const part = (lines[++index] ?? '').trim();
+        if (part) parts.push(part);
+      }
+      return parts.join(' ') || fallback;
+    }
+    return value.replace(/^['"]|['"]$/g, '') || fallback;
+  }
+  return fallback;
+}
+
+export function listSkillResources(workspaceRoot?: string) {
+  return [
+    {
+      uri: 'cwtools://skills/catalog',
+      name: 'CWTools Paradox skills catalog',
+      description: 'Catalog of bundled, workspace, and user Paradox modding skills exposed as cwtools://skills/<name> resources.',
+      mimeType: 'application/json',
+    },
+    ...discoverSkills(workspaceRoot).map(skill => ({
+      uri: `cwtools://skills/${encodeURIComponent(skill.name)}`,
+      name: `Paradox Skill: ${skill.name}`,
+      description: skill.description || `Paradox modding skill ${skill.name}`,
+      mimeType: 'text/markdown',
+    })),
+  ];
+}
+
+export function tryReadSkillResource(workspaceRoot: string | undefined, uri: string) {
+  if (!uri.startsWith(SKILL_RESOURCE_PREFIX)) return undefined;
+  if (uri === 'cwtools://skills/catalog') {
+    const skills = discoverSkills(workspaceRoot);
+    return {
+      contents: [{
+        uri,
+        mimeType: 'application/json',
+        text: `${JSON.stringify({
+          status: 'ready',
+          count: skills.length,
+          skills: skills.map(skill => ({
+            name: skill.name,
+            description: skill.description,
+            source: skill.source,
+            uri: `cwtools://skills/${encodeURIComponent(skill.name)}`,
+          })),
+        }, null, 2)}\n`,
+      }],
+    };
+  }
+  const skillName = decodeURIComponent(uri.slice(SKILL_RESOURCE_PREFIX.length));
+  const found = discoverSkills(workspaceRoot).find(entry => entry.name === skillName);
+  let text = found?.markdown;
+  if (found?.filePath) {
+    try {
+      text = fs.readFileSync(found.filePath, 'utf8').trim();
+    } catch {
+      text = undefined;
+    }
+  }
+  if (text !== undefined) {
+    return {
+      contents: [{
+        uri,
+        mimeType: 'text/markdown',
+        text: `${text}\n`,
+      }],
+    };
+  }
+  return undefined;
+}
+
+export function readSkillResource(workspaceRoot: string | undefined, uri: string) {
+  const found = tryReadSkillResource(workspaceRoot, uri);
+  if (found) return found;
+  if (!uri.startsWith(SKILL_RESOURCE_PREFIX)) return undefined;
+  const skillName = decodeURIComponent(uri.slice(SKILL_RESOURCE_PREFIX.length));
+  return {
+    contents: [{
+      uri,
+      mimeType: 'application/json',
+      text: `${JSON.stringify({
+        status: 'error',
+        error: { code: 'skill_not_found', message: `Unknown CWTools skill: ${skillName}` },
+      }, null, 2)}\n`,
+    }],
+  };
 }
 
 async function readResourceData(host: HostServices, uri: string): Promise<unknown> {
@@ -226,19 +297,6 @@ async function readResourceData(host: HostServices, uri: string): Promise<unknow
             manifestPath,
             _hint: 'Call initialize_project and wait for the knowledge export to complete.',
           };
-    }
-    case 'cwtools://skills/catalog': {
-      const skills = discoverSkills(host.workspaceRoot);
-      return {
-        status: 'ready',
-        count: skills.length,
-        skills: skills.map(skill => ({
-          name: skill.name,
-          description: skill.description,
-          source: skill.source,
-          uri: `cwtools://skills/${encodeURIComponent(skill.name)}`,
-        })),
-      };
     }
     default:
       return {

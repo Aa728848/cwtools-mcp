@@ -87,8 +87,9 @@ directories require at least two directories plus a real PDX payload file. Paren
 lookup accepts only strong non-recursive evidence; child lookup accepts exactly one
 project and returns `project_ambiguous` when several exist.
 
-Unsupported and ambiguous workspaces return empty `tools/list` and
-`resources/list`, never start an LSP, and reject cached calls. A supported mod with
+Unsupported and ambiguous workspaces return empty `tools/list`, never start an LSP,
+and reject cached tool calls. Bundled skill resources and their catalog remain
+available in every workspace. A supported mod with
 an inconclusive game uses generic `paradox` mode with no Stellaris rules/cache;
 `--game` supplies an explicit game. `--force-start` permits generic mode without
 markers but does not invent a game or select among multiple child projects.
@@ -96,7 +97,21 @@ markers but does not invent a game or select among multiple child projects.
 CWT-only mode starts the LSP as `cwt` and exposes only `get_diagnostics`,
 `analyze_diagnostic_error`, `get_completion_at`, `document_symbols`,
 `workspace_symbols`, `go_to_definition`, and `find_references`. Other cached tool
-calls fail with `tool_not_available_in_cwt_only`.
+calls fail with `tool_not_available_in_cwt_only`; skill resources remain available.
+
+### Bundled Skills
+
+The npm package carries three Stellaris authoring skills:
+`stellaris-inline-script-templating`, `stellaris-parameter-patterns`, and
+`stellaris-expression-patterns`. Clients that support MCP resources can read
+`cwtools://skills/catalog` for the names and descriptions, then read only a relevant
+`cwtools://skills/<name>` body on demand. Skill bodies are not inserted into the tool
+list or startup instructions.
+
+Bundled skills are independent of the current workspace, so they work in Bridge and
+Standalone modes even when CWTools itself is disabled for that directory. A skill
+with the same name in `.agents/skills`, `.cwtools/skills`, or `~/.cwtools/skills`
+overrides the bundled copy.
 
 ### Optional Standalone Mode
 
@@ -214,15 +229,26 @@ server 条目：
 游戏数据目录。通用内容目录必须至少有两个，并且包含真实 PDX 文件。祖先查找只接受
 非递归强证据；子项目查找只接受唯一匹配，多个匹配返回 `project_ambiguous`。
 
-非支持与歧义工作区返回空的 `tools/list` 和 `resources/list`，不启动 LSP，并拒绝
-缓存调用。游戏无法确定但确认是 Mod 时，使用不带 Stellaris 规则/缓存的通用
+非支持与歧义工作区返回空的 `tools/list`，不启动 LSP，并拒绝缓存工具调用；内置
+技能资源与目录在所有工作区仍可读取。游戏无法确定但确认是 Mod 时，使用不带 Stellaris 规则/缓存的通用
 `paradox` 模式；`--game` 可显式指定游戏。`--force-start` 允许无标记项目进入通用模式，
 但不会伪造游戏，也不会从多个子项目中任选一个。
 
 CWT-only 模式以 `cwt` 启动 LSP，只暴露 `get_diagnostics`、
 `analyze_diagnostic_error`、`get_completion_at`、`document_symbols`、
 `workspace_symbols`、`go_to_definition` 和 `find_references`。其他缓存工具调用返回
-`tool_not_available_in_cwt_only`。
+`tool_not_available_in_cwt_only`；技能资源仍然可用。
+
+### 内置技能
+
+npm 包内置三项 Stellaris 编写技能：`stellaris-inline-script-templating`、
+`stellaris-parameter-patterns` 与 `stellaris-expression-patterns`。支持 MCP
+Resources 的客户端可先读取 `cwtools://skills/catalog` 获取名称与描述，再在任务需要时
+只读取相关的 `cwtools://skills/<name>` 正文。技能正文不会塞入工具列表或启动说明。
+
+内置技能不依赖当前工作区，因此即使该目录未启用 CWTools，也能在 Bridge 与 Standalone
+模式中读取。`.agents/skills`、`.cwtools/skills` 或 `~/.cwtools/skills` 中的同名技能
+会覆盖内置版本。
 
 ### 可选 Standalone 模式
 

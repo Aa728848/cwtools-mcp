@@ -11,7 +11,7 @@ import {
 import { detectWorkspaceProject, type SharedToolResult, type WorkspaceProjectDetection } from 'cwtools-shared';
 import type { CwtoolsMcpConfig } from '../config';
 import { detectExtensionBridgeManifestPath } from 'cwtools-node';
-import { listResources } from './resources';
+import { listResources, listSkillResources, SKILL_RESOURCE_INSTRUCTIONS, tryReadSkillResource } from './resources';
 import { listRegisteredTools } from './toolRegistrar';
 import { toMcpCallToolResult } from './toolHandlers';
 
@@ -68,12 +68,55 @@ export function fallbackBridgeTools(project: WorkspaceProjectDetection, includeW
   return listRegisteredTools({ includeWrites, cwtOnly: project.kind === 'cwt-only' });
 }
 
-export function fallbackBridgeResources(project: WorkspaceProjectDetection) {
-  if (project.kind === 'unsupported' || project.kind === 'ambiguous') return [];
-  const resources = listResources();
-  return project.kind === 'cwt-only'
-    ? resources.filter(resource => resource.uri === 'cwtools://knowledge/diagnostic-routing')
-    : resources;
+export function fallbackBridgeResources(project: WorkspaceProjectDetection, workspaceRoot?: string) {
+  const skills = listSkillResources(workspaceRoot);
+  if (project.kind === 'unsupported' || project.kind === 'ambiguous') return skills;
+  if (project.kind === 'cwt-only') {
+    return mergeResources(
+      listResources().filter(resource => resource.uri === 'cwtools://knowledge/diagnostic-routing'),
+      skills,
+    );
+  }
+  return mergeResources(listResources(), skills);
+}
+
+function mergeResources<T extends { uri: string }>(primary: readonly T[], secondary: readonly T[]): T[] {
+  const byUri = new Map(primary.map(resource => [resource.uri, resource] as const));
+  for (const resource of secondary) {
+    if (!byUri.has(resource.uri)) byUri.set(resource.uri, resource);
+  }
+  return [...byUri.values()];
+}
+
+export function mergeSkillCatalogResources(local: McpReadResourceResult | undefined, remote: McpReadResourceResult): McpReadResourceResult {
+  if (!local) return remote;
+  try {
+    const localText = local.contents[0]?.text;
+    const remoteText = remote.contents[0]?.text;
+    if (!localText || !remoteText) return local;
+    const localCatalog = JSON.parse(localText) as { status?: unknown; skills?: unknown };
+    const remoteCatalog = JSON.parse(remoteText) as { status?: unknown; skills?: unknown };
+    if (!Array.isArray(localCatalog.skills)) return local;
+    if (remoteCatalog.status !== 'ready' || !Array.isArray(remoteCatalog.skills)) return local;
+    const byName = new Map<string, unknown>();
+    for (const skill of [...localCatalog.skills, ...remoteCatalog.skills]) {
+      if (skill && typeof skill === 'object' && typeof (skill as { name?: unknown }).name === 'string') {
+        byName.set((skill as { name: string }).name, skill);
+      }
+    }
+    const skills = [...byName.values()].sort((a, b) =>
+      (a as { name: string }).name.localeCompare((b as { name: string }).name));
+    return {
+      ...local,
+      contents: [{
+        uri: local.contents[0]?.uri ?? 'cwtools://skills/catalog',
+        mimeType: local.contents[0]?.mimeType,
+        text: `${JSON.stringify({ status: 'ready', count: skills.length, skills }, null, 2)}\n`,
+      }],
+    };
+  } catch {
+    return local;
+  }
 }
 
 export function localBridgeToolDenied(
@@ -114,6 +157,8 @@ export function createBridgeProxyMcpServer(config: CwtoolsMcpConfig): Server {
         'This proxy does not start its own CWTools language server. If calls report',
         'bridge_unavailable, open the project in the compatible host where the extension',
         'is installed and active, or rerun with --standalone to use the standalone LSP host.',
+        '',
+        SKILL_RESOURCE_INSTRUCTIONS,
       ].join('\n'),
     },
   );
@@ -143,13 +188,14 @@ export function createBridgeProxyMcpServer(config: CwtoolsMcpConfig): Server {
       const manifest = await readBridgeManifest(config, server);
       if (!manifest.project) {
         const project = await detectProxyWorkspace(config, server);
-        return { resources: fallbackBridgeResources(project) };
+        return { resources: fallbackBridgeResources(project, config.workspaceRoot) };
       }
-      return await bridgeRpc<McpListResourcesResult>(config, server, 'resources/list', {}, manifest);
+      const remote = await bridgeRpc<McpListResourcesResult>(config, server, 'resources/list', {}, manifest);
+      return { resources: mergeResources(remote.resources, listSkillResources(config.workspaceRoot)) };
     } catch {
       try {
         const project = await detectProxyWorkspace(config, server);
-        return { resources: fallbackBridgeResources(project) };
+        return { resources: fallbackBridgeResources(project, config.workspaceRoot) };
       } catch {
         return { resources: [] };
       }
@@ -157,14 +203,18 @@ export function createBridgeProxyMcpServer(config: CwtoolsMcpConfig): Server {
   });
 
   server.setRequestHandler(ReadResourceRequestSchema, async request => {
+    const uri = request.params.uri;
+    const localSkill = tryReadSkillResource(config.workspaceRoot, uri);
+    if (localSkill && uri !== 'cwtools://skills/catalog') return localSkill;
     try {
       const manifest = await readBridgeManifest(config, server);
       if (!manifest.project) {
         const project = await detectProxyWorkspace(config, server);
-        if (!fallbackBridgeResources(project).some(resource => resource.uri === request.params.uri)) {
+        if (!uri.startsWith('cwtools://skills/')
+          && !fallbackBridgeResources(project, config.workspaceRoot).some(resource => resource.uri === uri)) {
           return {
             contents: [{
-              uri: request.params.uri,
+              uri,
               mimeType: 'application/json',
               text: `${JSON.stringify({
                 status: 'error',
@@ -177,14 +227,14 @@ export function createBridgeProxyMcpServer(config: CwtoolsMcpConfig): Server {
           };
         }
       }
-      return await bridgeRpc<McpReadResourceResult>(config, server, 'resources/read', {
-        uri: request.params.uri,
-      }, manifest);
+      const remote = await bridgeRpc<McpReadResourceResult>(config, server, 'resources/read', { uri }, manifest);
+      return uri === 'cwtools://skills/catalog' ? mergeSkillCatalogResources(localSkill, remote) : remote;
     } catch (error) {
+      if (localSkill) return localSkill;
       return {
         contents: [
           {
-            uri: request.params.uri,
+            uri,
             mimeType: 'application/json',
             text: `${JSON.stringify(unavailableResult(error), null, 2)}\n`,
           },

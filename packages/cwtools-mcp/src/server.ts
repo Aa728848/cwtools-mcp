@@ -8,7 +8,7 @@ import {
 import type { HostServices, SharedToolDispatcher } from 'cwtools-shared';
 import { listRegisteredTools } from './mcp/toolRegistrar';
 import { createToolCallHandler, toMcpCallToolResult } from './mcp/toolHandlers';
-import { listResources, readResource } from './mcp/resources';
+import { listResources, readResource, SKILL_RESOURCE_INSTRUCTIONS } from './mcp/resources';
 
 // Server-level guidance surfaced to the model at connect time (MCP `instructions`).
 // Tells a Paradox coding agent to ground every claim in these tools.
@@ -41,16 +41,17 @@ const FULL_SERVER_INSTRUCTIONS = [
 ].join('\n');
 
 function serverInstructions(host: HostServices): string {
+  let instructions: string;
   if (host.projectSupported === false) {
-    return `CWTools is unavailable for this workspace: ${host.projectSupportReason ?? 'not a Paradox/CWT project.'}`;
+    instructions = `CWTools tools are unavailable for this workspace: ${host.projectSupportReason ?? 'not a Paradox/CWT project.'}`;
+  } else if (host.projectKind === 'cwt-only') {
+    instructions = 'CWTools is running in CWT-only mode. Use the exposed document, navigation, and diagnostics tools for CWT rules; no game model is loaded.';
+  } else if (host.projectGameId === 'paradox') {
+    instructions = `${FULL_SERVER_INSTRUCTIONS}\n\nThe exact game is unknown. Generic Paradox mode is active; no game-specific rules or vanilla cache are assumed. Pass --game to enable a specific game model.`;
+  } else {
+    instructions = FULL_SERVER_INSTRUCTIONS;
   }
-  if (host.projectKind === 'cwt-only') {
-    return 'CWTools is running in CWT-only mode. Use the exposed document, navigation, and diagnostics tools for CWT rules; no game model is loaded.';
-  }
-  if (host.projectGameId === 'paradox') {
-    return `${FULL_SERVER_INSTRUCTIONS}\n\nThe exact game is unknown. Generic Paradox mode is active; no game-specific rules or vanilla cache are assumed. Pass --game to enable a specific game model.`;
-  }
-  return FULL_SERVER_INSTRUCTIONS;
+  return `${instructions}\n\n${SKILL_RESOURCE_INSTRUCTIONS}`;
 }
 
 export function listServerTools(host: HostServices) {
