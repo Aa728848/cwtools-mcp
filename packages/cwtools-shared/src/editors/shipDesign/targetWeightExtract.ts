@@ -12,6 +12,7 @@
  * 文件枚举与读取一律留在 Extension Host（targetWeightPanel.ts）。
  */
 import { tokenize, TokenType, type Token } from '../pdxTokenizer';
+import { evaluateMathExpression } from '../exprEval';
 
 /** 索敌公式里真正会读到的武器字段（对应 `cwtools-shared` 中的 `TargetingWeaponInput`）。 */
 export interface ExtractedWeaponTargeting {
@@ -659,13 +660,11 @@ function interpolateParams(raw: string, params: ReadonlyMap<string, string>): st
     }
     return undefined;
 }
-/** @[ … ] 表达式内的词元：$param$ / 数字 / 标识符（含 @var）/ 运算符与括号。 */
-const EXPR_TOKEN_PATTERN = /(\$[\w.]+\$)|(\d+(?:\.\d+)?)|([A-Za-z_@][\w.@]*)|([+\-*/()])/g;
 const INLINE_EXPR_MAX_DEPTH = 4;
 const INLINE_EXPR_MAX_TOKENS = 64;
 
 /**
- * 静态求值 inline 参数/绑定值：`$PARAM$` 递归解析、`@[ … ]` 四则表达式、
+ * 静态求值 inline 参数/绑定值：`$PARAM$` 递归解析、`@[ … ]` 内联算术（对齐 4.6 `NMathParser`）、
  * `@var` 查脚本变量、其余按 PDX 数字（含 50%）解析；任何一步失败返回 undefined。
  */
 export function evaluateInlineExpression(
@@ -680,75 +679,10 @@ export function evaluateInlineExpression(
     if (value === undefined || !value) return undefined;
     if (value.startsWith('@[')) {
         if (!value.endsWith(']')) return undefined;
-        return evaluateArithmetic(value.slice(2, -1), params, vars, depth);
+        return evaluateMathExpression(value.slice(2, -1), vars, INLINE_EXPR_MAX_TOKENS);
     }
     if (value.startsWith('@')) return vars.get(value.slice(1));
     return parsePdxNumber(value);
-}
-
-/** @[ … ] 内的 + - * / 与括号求值；除零、未知符号、超深一律 undefined。 */
-function evaluateArithmetic(
-    expr: string,
-    params: ReadonlyMap<string, string>,
-    vars: ReadonlyMap<string, number>,
-    depth: number,
-): number | undefined {
-    const tokens: string[] = expr.match(EXPR_TOKEN_PATTERN) ?? [];
-    if (tokens.length === 0 || tokens.length > INLINE_EXPR_MAX_TOKENS) return undefined;
-    let position = 0;
-
-    const peek = (): string | undefined => tokens[position];
-    const consume = (): string | undefined => tokens[position++];
-
-    const factor = (): number | undefined => {
-        const token = consume();
-        if (token === undefined) return undefined;
-        if (token === '-') {
-            const operand = factor();
-            return operand === undefined ? undefined : -operand;
-        }
-        if (token === '(') {
-            const inner = expression();
-            return consume() === ')' ? inner : undefined;
-        }
-        if (token.startsWith('$')) {
-            const name = /^\$([\w.]+)\$$/.exec(token)?.[1];
-            const bound = name ? params.get(name.toLowerCase()) : undefined;
-            return bound === undefined ? undefined : evaluateInlineExpression(bound, params, vars, depth + 1);
-        }
-        if (/^\d/.test(token)) {
-            const value = Number.parseFloat(token);
-            return Number.isFinite(value) ? value : undefined;
-        }
-        // 标识符 = 脚本变量引用（@[ var ] 里的变量不带 @ 前缀）。
-        const name = token.startsWith('@') ? token.slice(1) : token;
-        return vars.get(name);
-    };
-
-    const term = (): number | undefined => {
-        let left = factor();
-        while (left !== undefined && (peek() === '*' || peek() === '/')) {
-            const op = consume();
-            const right = factor();
-            if (right === undefined) return undefined;
-            left = op === '*' ? left * right : right === 0 ? undefined : left / right;
-        }
-        return left;
-    };
-
-    const expression = (): number | undefined => {
-        let left = term();
-        while (left !== undefined && (peek() === '+' || peek() === '-')) {
-            const op = consume();
-            const right = term();
-            if (right === undefined) return undefined;
-            left = op === '+' ? left + right : left - right;
-        }
-        return left;
-    };
-
-    const result = expression();
-    return position === tokens.length && result !== undefined && Number.isFinite(result) ? result : undefined;
 }
 
 /** 文本字段（key / type）的参数插值（`kuat_$idx$_$type$` 这种拼 id 写法也算）；非引用则取原值（去引号）。 */

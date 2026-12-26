@@ -7,7 +7,7 @@
  */
 
 // ─── Data Types ─────────────────────────────────────────────────────────────
-import { safeEval } from './exprEval';
+import { evaluateMathExpression } from './exprEval';
 import { TokenType, Token, tokenize } from './pdxTokenizer';
 import type { GuiElement } from './guiPreview';
 export type { GuiElement } from './guiPreview';
@@ -179,12 +179,11 @@ export class PdxTokenParser {
         }
         
         try {
-            // Only allow basic math characters to prevent injection/errors
-            if (/^[0-9.+\-*/\s()]+$/.test(inner)) {
-                const result = safeEval(inner);
-                return typeof result === 'number' && !isNaN(result) ? result : expr;
+            const result = evaluateMathExpression(inner);
+            if (result !== undefined) {
+                return result;
             } else if (this.logErrors) {
-                debugLog('GuiParser', `Expression math regex failed or contains unresolved variables: ${inner}`);
+                debugLog('GuiParser', `Expression evaluation failed or contains unresolved variables: ${inner}`);
             }
         } catch (e) {
             if (this.logErrors) {
