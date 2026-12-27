@@ -19,6 +19,8 @@ export interface DefinitionBlock {
     key: string;
     fields: DefinitionNode[];
     items: string[];
+    /** 块声明键所在的 1 基行号，用于与其它基于 tokenizer 的解析结果精确对齐。 */
+    line?: number;
 }
 
 export type DefinitionNode = DefinitionScalar | DefinitionBlock;
@@ -71,7 +73,7 @@ function readNodes(
                 const closeIndex = pairs.get(index + 2);
                 if (closeIndex === undefined || closeIndex > to) break;
                 const body = readNodes(tokens, index + 3, closeIndex, pairs);
-                fields.push({ kind: 'block', key: token.value, fields: body.fields, items: body.items });
+                fields.push({ kind: 'block', key: token.value, fields: body.fields, items: body.items, line: token.line });
                 index = closeIndex + 1;
             } else {
                 fields.push({

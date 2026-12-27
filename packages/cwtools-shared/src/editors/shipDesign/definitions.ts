@@ -709,18 +709,31 @@ export async function loadShipDesignCatalog(source: ShipIconDataSource): Promise
         const inlineEntries = extractTargetingFields(file.content);
         for (const entry of inlineEntries) expandInlineScriptFields(entry, inlineRegistry, fileVariables(file));
         const inlineIds = inlineEntries.filter(entry => (entry.inlineCalls?.length ?? 0) > 0);
+        const inlineByLine = new Map<number, ExtractedWeaponTargeting>();
+        for (const entry of inlineIds) {
+            if (!inlineByLine.has(entry.line)) inlineByLine.set(entry.line, entry);
+        }
         let inlineIndex = 0;
         for (const field of file.fields) {
             if (field.kind !== 'block' || !key(field.key).includes('component_template')) continue;
             const hasInline = firstDefinitionBlock(field.fields, 'inline_script') !== undefined;
             const directKey = definitionString(field.fields, 'key');
+            const needsInlineKey = hasInline && (!directKey || directKey.includes('$'));
+            let inlineEntry: ExtractedWeaponTargeting | undefined;
+            if (hasInline) {
+                // 优先按块起始行号精确匹配，避免“直接写了 key 但同时调用 inline_script”的块让后续序号错位。
+                if (field.line !== undefined) {
+                    inlineEntry = inlineByLine.get(field.line);
+                } else {
+                    inlineEntry = inlineIds[inlineIndex];
+                    inlineIndex++;
+                }
+            }
             let inlineKey: string | undefined;
-            if (hasInline && (!directKey || directKey.includes('$'))) {
-                inlineKey = inlineIds[inlineIndex]?.componentId || undefined;
-                inlineIndex++;
+            if (needsInlineKey) {
+                inlineKey = inlineEntry?.componentId || undefined;
                 if (!inlineKey) catalog.warnings.push(file.path + ': unable to resolve inline component key for ' + field.key + '.');
             }
-            const inlineEntry = inlineKey ? inlineIds[inlineIndex - 1] : undefined;
             const inlineDetails = inlineEntry ? resolveInlineComponentDetails(inlineEntry, inlineRegistry, inlineFieldRegistry, inlineTagRegistry, fileVariables(file)) : undefined;
             const component = parseComponent(field, fileVariables(file), inlineKey, inlineDetails);
             if (component) {
