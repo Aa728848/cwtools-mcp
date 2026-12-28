@@ -3,6 +3,8 @@
  */
 export enum TokenType {
     LBrace, RBrace, Equals, String, Identifier, Number, Comment, Comma, EOF,
+    /** 比较运算符：`!=`、`<=`、`>=`、`<`、`>`（置于末尾以保持既有枚举值不变）。 */
+    Operator,
 }
 
 export interface Token {
@@ -45,6 +47,17 @@ export function tokenize(input: string, opts: TokenizeOptions = {}): Token[] {
         if (ch === '{') { tokens.push({ type: TokenType.LBrace, value: '{', line, startOffset: i, endOffset: i + 1 }); i++; continue; }
         if (ch === '}') { tokens.push({ type: TokenType.RBrace, value: '}', line, startOffset: i, endOffset: i + 1 }); i++; continue; }
         if (ch === '=') { tokens.push({ type: TokenType.Equals, value: '=', line, startOffset: i, endOffset: i + 1 }); i++; continue; }
+        // 比较运算符：优先匹配双字符 `!=` / `<=` / `>=`，再匹配 `<` / `>`，避免被跳过或误拆为 `=` 赋值。
+        if ((ch === '!' || ch === '<' || ch === '>') && i + 1 < input.length && input[i + 1] === '=') {
+            tokens.push({ type: TokenType.Operator, value: input.slice(i, i + 2), line, startOffset: i, endOffset: i + 2 });
+            i += 2;
+            continue;
+        }
+        if (ch === '<' || ch === '>') {
+            tokens.push({ type: TokenType.Operator, value: ch, line, startOffset: i, endOffset: i + 1 });
+            i++;
+            continue;
+        }
         if (handleComma && ch === ',') { tokens.push({ type: TokenType.Comma, value: ',', line, startOffset: i, endOffset: i + 1 }); i++; continue; }
 
         if (ch === '"') {
@@ -68,9 +81,13 @@ export function tokenize(input: string, opts: TokenizeOptions = {}): Token[] {
             continue;
         }
 
-        // Numbers
-         
-        if ((ch >= '0' && ch <= '9') || ((ch === '-' || ch === '+') && i + 1 < input.length && input[i + 1]! >= '0' && input[i + 1]! <= '9')) {
+        // Numbers（支持前导小数点形式，如 `.5`、`-.5`、`+.5`）
+        if ((ch >= '0' && ch <= '9')
+            || (ch === '.' && i + 1 < input.length && input[i + 1]! >= '0' && input[i + 1]! <= '9')
+            || ((ch === '-' || ch === '+') && i + 1 < input.length && (
+                (input[i + 1]! >= '0' && input[i + 1]! <= '9')
+                || (input[i + 1] === '.' && i + 2 < input.length && input[i + 2]! >= '0' && input[i + 2]! <= '9')
+            ))) {
             const start = i;
             if (ch === '-' || ch === '+') i++;
              
@@ -96,11 +113,13 @@ export function tokenize(input: string, opts: TokenizeOptions = {}): Token[] {
             continue;
         }
 
-        // Identifiers
+        // Identifiers（遇到紧跟 `=` 的 `!` 时停止，以便 `foo!=5` 正确切分为 `foo` / `!=` / `5`）
         if (isIdentStart(ch)) {
             const start = i;
-             
-            while (i < input.length && isIdentCont(input[i]!)) i++;
+            while (i < input.length && isIdentCont(input[i]!)) {
+                if (input[i] === '!' && input[i + 1] === '=') break;
+                i++;
+            }
             tokens.push({ type: TokenType.Identifier, value: input.slice(start, i), line, startOffset: start, endOffset: i });
             continue;
         }

@@ -15,10 +15,23 @@ const FOURCC_DXT5 = 0x35545844;
 const FOURCC_DX10 = 0x30315844;
 
 // DXGI formats for DX10 extended header
+const DXGI_FORMAT_R8G8B8A8_UNORM = 28;
+const DXGI_FORMAT_R8G8B8A8_UNORM_SRGB = 29;
+const DXGI_FORMAT_BC1_TYPELESS = 70;
+const DXGI_FORMAT_BC1_UNORM = 71;
+const DXGI_FORMAT_BC1_UNORM_SRGB = 72;
+const DXGI_FORMAT_BC2_TYPELESS = 73;
+const DXGI_FORMAT_BC2_UNORM = 74;
+const DXGI_FORMAT_BC2_UNORM_SRGB = 75;
+const DXGI_FORMAT_BC3_TYPELESS = 76;
+const DXGI_FORMAT_BC3_UNORM = 77;
+const DXGI_FORMAT_BC3_UNORM_SRGB = 78;
 const DXGI_FORMAT_BC4_UNORM = 80;
 const DXGI_FORMAT_BC4_SNORM = 81;
 const DXGI_FORMAT_BC5_UNORM = 83;
 const DXGI_FORMAT_BC5_SNORM = 84;
+const DXGI_FORMAT_B8G8R8A8_UNORM = 87;
+const DXGI_FORMAT_B8G8R8A8_UNORM_SRGB = 91;
 const DXGI_FORMAT_BC7_UNORM = 98;
 const DXGI_FORMAT_BC7_UNORM_SRGB = 99;
 
@@ -589,7 +602,28 @@ export function decodeDds(filePath: string): DdsResult | null {
                 const dxgiFormat = view.getUint32(128, true);
                 const dx10DataOff = 148; // 128 (standard) + 20 (DX10 header)
 
-                if (dxgiFormat === DXGI_FORMAT_BC7_UNORM || dxgiFormat === DXGI_FORMAT_BC7_UNORM_SRGB) {
+                if (dxgiFormat === DXGI_FORMAT_BC1_TYPELESS || dxgiFormat === DXGI_FORMAT_BC1_UNORM || dxgiFormat === DXGI_FORMAT_BC1_UNORM_SRGB) {
+                    for (let yr = 0; yr < by; yr++)
+                        for (let xr = 0; xr < bx; xr++) {
+                            const o = dx10DataOff + (yr * bx + xr) * 8;
+                            if (o + 8 <= buf.length) decodeDxt1(view, o, rgba, xr * 4, yr * 4, width, height);
+                        }
+                    decoded = true;
+                } else if (dxgiFormat === DXGI_FORMAT_BC2_TYPELESS || dxgiFormat === DXGI_FORMAT_BC2_UNORM || dxgiFormat === DXGI_FORMAT_BC2_UNORM_SRGB) {
+                    for (let yr = 0; yr < by; yr++)
+                        for (let xr = 0; xr < bx; xr++) {
+                            const o = dx10DataOff + (yr * bx + xr) * 16;
+                            if (o + 16 <= buf.length) decodeDxt3(view, o, rgba, xr * 4, yr * 4, width, height);
+                        }
+                    decoded = true;
+                } else if (dxgiFormat === DXGI_FORMAT_BC3_TYPELESS || dxgiFormat === DXGI_FORMAT_BC3_UNORM || dxgiFormat === DXGI_FORMAT_BC3_UNORM_SRGB) {
+                    for (let yr = 0; yr < by; yr++)
+                        for (let xr = 0; xr < bx; xr++) {
+                            const o = dx10DataOff + (yr * bx + xr) * 16;
+                            if (o + 16 <= buf.length) decodeDxt5(view, o, rgba, xr * 4, yr * 4, width, height);
+                        }
+                    decoded = true;
+                } else if (dxgiFormat === DXGI_FORMAT_BC7_UNORM || dxgiFormat === DXGI_FORMAT_BC7_UNORM_SRGB) {
                     const bc7Rgba = new Uint8Array(width * height * 4);
                     for (let yr = 0; yr < by; yr++)
                         for (let xr = 0; xr < bx; xr++) {
@@ -612,6 +646,27 @@ export function decodeDds(filePath: string): DdsResult | null {
                             const o = dx10DataOff + (yr * bx + xr) * 16;
                             if (o + 16 <= buf.length) decodeBc5Block(view, o, rgba, xr * 4, yr * 4, width, height);
                         }
+                    decoded = true;
+                } else if (
+                    dxgiFormat === DXGI_FORMAT_R8G8B8A8_UNORM || dxgiFormat === DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                    || dxgiFormat === DXGI_FORMAT_B8G8R8A8_UNORM || dxgiFormat === DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+                ) {
+                    // 常见 DX10 未压缩 32 位格式：RGBA 或 BGRA
+                    const isBgra = dxgiFormat === DXGI_FORMAT_B8G8R8A8_UNORM || dxgiFormat === DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+                    const headerFlags = view.getUint32(8, true);
+                    const hasPitch = (headerFlags & 0x8) !== 0;
+                    const pitch = hasPitch ? view.getUint32(20, true) : width * 4;
+                    for (let y = 0; y < height; y++) {
+                        for (let x = 0; x < width; x++) {
+                            const src = dx10DataOff + y * pitch + x * 4;
+                            if (src + 4 > buf.length) continue;
+                            const dst = (y * width + x) * 4;
+                            rgba[dst] = isBgra ? buf[src + 2]! : buf[src]!;
+                            rgba[dst + 1] = buf[src + 1]!;
+                            rgba[dst + 2] = isBgra ? buf[src]! : buf[src + 2]!;
+                            rgba[dst + 3] = buf[src + 3]!;
+                        }
+                    }
                     decoded = true;
                 }
             }
@@ -708,31 +763,26 @@ export function decodeTga(filePath: string): DdsResult | null {
         const dataOffset = 18 + idLen;
 
         if (imgType === 2) {
-            // Uncompressed
+            // Uncompressed（逐像素校验边界，避免截断文件读出 undefined）
             for (let i = 0; i < pixelCount; i++) {
                 const off = dataOffset + i * bytesPerPixel;
-                 
+                if (off + bytesPerPixel > buf.length) break;
                 rgba[i * 4]     = buf[off + 2]!; // R
-                 
                 rgba[i * 4 + 1] = buf[off + 1]!; // G
-                 
                 rgba[i * 4 + 2] = buf[off]!;     // B
-                 
                 rgba[i * 4 + 3] = bpp === 32 ? buf[off + 3]! : 255; // A
             }
         } else {
-            // RLE compressed
+            // RLE compressed（校验包头与像素数据长度，防止越界读取）
             let pixIdx = 0;
             let pos = dataOffset;
             while (pixIdx < pixelCount && pos < buf.length) {
-                 
                 const header = buf[pos++]!;
                 const count = (header & 0x7F) + 1;
                 if (header & 0x80) {
                     // RLE packet: one pixel repeated
-                     
+                    if (pos + bytesPerPixel > buf.length) break;
                     const b = buf[pos]!, g = buf[pos + 1]!, r = buf[pos + 2]!;
-                     
                     const a = bpp === 32 ? buf[pos + 3]! : 255;
                     pos += bytesPerPixel;
                     for (let j = 0; j < count && pixIdx < pixelCount; j++, pixIdx++) {
@@ -744,13 +794,10 @@ export function decodeTga(filePath: string): DdsResult | null {
                 } else {
                     // Raw packet
                     for (let j = 0; j < count && pixIdx < pixelCount; j++, pixIdx++) {
-                         
+                        if (pos + bytesPerPixel > buf.length) break;
                         rgba[pixIdx * 4]     = buf[pos + 2]!; // R
-                         
                         rgba[pixIdx * 4 + 1] = buf[pos + 1]!; // G
-                         
                         rgba[pixIdx * 4 + 2] = buf[pos]!;     // B
-                         
                         rgba[pixIdx * 4 + 3] = bpp === 32 ? buf[pos + 3]! : 255;
                         pos += bytesPerPixel;
                     }

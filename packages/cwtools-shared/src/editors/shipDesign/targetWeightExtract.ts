@@ -603,7 +603,15 @@ export function parseInlineScriptTemplate(text: string): InlineScriptTemplate {
                     bindings.set(field, rhs);
                 }
             }
-            for (const ch of line) {
+            let inString = false;
+            for (let ci = 0; ci < line.length; ci++) {
+                const ch = line[ci]!;
+                if (inString) {
+                    if (ch === '\\') { ci++; continue; }
+                    if (ch === '"') inString = false;
+                    continue;
+                }
+                if (ch === '"') { inString = true; continue; }
                 if (ch === '{') depth++;
                 else if (ch === '}') depth--;
             }
@@ -1151,16 +1159,29 @@ export function applyCsvWeaponStats(
 
 // ── 脚本变量与 ship_size 详情 ─────────────────────────────────────────────────
 
-/** 解析 common/scripted_variables/*.txt 的 `@name = number` 行（注释与块跳过）。 */
+/** 解析 common/scripted_variables/*.txt 的 `@name = value`（支持纯数字、`@other` 与 `@[ expr ]` 顺序求值）。 */
 export function parseScriptedVariables(text: string): Map<string, number> {
     const vars = new Map<string, number>();
     for (const rawLine of text.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('#')) continue;
-        const match = /^@([\w.-]+)\s*=\s*(-?[\d.]+)/.exec(line);
+        const line = rawLine.replace(/#.*$/, '').trim();
+        if (!line) continue;
+        const match = /^@([\w.-]+)\s*=\s*(.+?)\s*$/.exec(line);
         if (!match) continue;
-        const value = Number.parseFloat(match[2]!);
-        if (Number.isFinite(value)) vars.set(match[1]!, value);
+        const name = match[1]!;
+        const rhs = match[2]!.trim();
+        if (rhs.startsWith('@[') && rhs.endsWith(']')) {
+            const expr = rhs.slice(2, -1).replace(/@([A-Za-z_][A-Za-z0-9_]*)/g, '$1');
+            const evaluated = evaluateMathExpression(expr, vars);
+            if (evaluated !== undefined && Number.isFinite(evaluated)) vars.set(name, evaluated);
+            continue;
+        }
+        if (rhs.startsWith('@')) {
+            const ref = vars.get(rhs.slice(1));
+            if (ref !== undefined && Number.isFinite(ref)) vars.set(name, ref);
+            continue;
+        }
+        const value = Number.parseFloat(rhs);
+        if (Number.isFinite(value) && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(rhs)) vars.set(name, value);
     }
     return vars;
 }
@@ -1190,6 +1211,10 @@ export interface ShipSizeDetail {
 
 function resolveShipSizeNumber(raw: string, vars: Map<string, number>): number | undefined {
     const trimmed = raw.trim();
+    if (trimmed.startsWith('@[') && trimmed.endsWith(']')) {
+        const expr = trimmed.slice(2, -1).replace(/@([A-Za-z_][A-Za-z0-9_]*)/g, '$1');
+        return evaluateMathExpression(expr, vars);
+    }
     if (trimmed.startsWith('@')) return vars.get(trimmed.slice(1));
     const value = Number.parseFloat(trimmed);
     return Number.isFinite(value) ? value : undefined;

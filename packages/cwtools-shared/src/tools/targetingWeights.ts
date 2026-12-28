@@ -65,8 +65,9 @@ export const VANILLA_TARGETING_DEFINES: TargetingDefines = {
     recentTargetPenalizer: 0.3,
 };
 
-/** NShip 块常量：尺寸放大上限 MAX_DAMAGE_SCALING。 */
+/** NShip 块常量：尺寸放大上限 MAX_DAMAGE_SCALING 与闪避上限 SHIP_MAX_EVASION（反编译 CalcEvasion L1490538）。 */
 const MAX_DAMAGE_SCALING = 100;
+const SHIP_MAX_EVASION = 0.9;
 
 export interface TargetingAttackerInput {
     /** 攻击方舰船追踪（0..1，引擎要求）。 */
@@ -250,10 +251,12 @@ export function computeTargetingChain(input: TargetingChainInput): TargetingChai
     const target = input.target;
 
     // ---- 舰船层（§2） ----------------------------------------------------
+    // 4.6 NShipUtil::CalcEvasion (L1490538)：目标有效闪避钳制在 [0, SHIP_MAX_EVASION]。
+    const effectiveEvasion = clamp(target.evasion, 0, SHIP_MAX_EVASION);
     const sizeCapped = Math.min(target.sizeMultiplier, defs.sizeMax);
     const W1 = 1 / (1 + sizeCapped * defs.sizeSlope);
     const shipTracking = attacker.tracking * defs.trackingMult;
-    const evasionDelta = target.evasion - shipTracking;
+    const evasionDelta = effectiveEvasion - shipTracking;
     const vetoCheck = {
         evasionDeltaPositive: evasionDelta > 0,
         attackerSizeLargeEnough: attacker.sizeMultiplier >= defs.avoidMinShipSize,
@@ -336,7 +339,7 @@ export function computeTargetingChain(input: TargetingChainInput): TargetingChai
     const Dh = weapon.hullDamage * remaining;
 
     const p = clamp(
-        weapon.accuracy - clamp(target.evasion - weapon.tracking, 0, 1),
+        weapon.accuracy - clamp(effectiveEvasion - weapon.tracking, 0, 1),
         0,
         1,
     );

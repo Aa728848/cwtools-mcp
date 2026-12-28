@@ -1,19 +1,12 @@
 /**
  * Tech Tree Parser — Parses Stellaris technology/*.txt files.
  *
- * Each technology block looks like:
- *   tech_some_name = {
- *     cost = 1000
- *     area = physics
- *     tier = 1
- *     category = { computing }
- *     prerequisites = { tech_a tech_b }
- *     ...
- *   }
- *
- * We extract: id, area, tier, category, prerequisites, weight(0=rare),
- * is_rare, is_dangerous, start_tech.
+ * 使用共享词法器 `tokenize` 做结构化顶层块遍历，避免正则/行级花括号计数导致的
+ * 引号内花括号破坏块边界、以及子块（`weight_modifier` / `ai_weight` / `potential`）
+ * 同名字段污染科技顶层属性（如误标 `isRare`）等问题。
  */
+import { evaluateMathExpression } from './exprEval';
+import { tokenize, TokenType, type Token } from './pdxTokenizer';
 
 export type TechArea = 'physics' | 'society' | 'engineering' | 'unknown';
 
@@ -32,10 +25,16 @@ export interface TechNode {
     title: string;
     /** Resolved localisation description, when available. */
     description?: string;
-    /** Weight = 0 → only appears via event unlock / scripted */
+    /** Weight = 0（且未显式声明 is_rare = no）或显式 is_rare = yes */
     isRare: boolean;
     isDangerous: boolean;
     isStartTech: boolean;
+    /** 可重复科技标记（`levels = -1` 或 `levels > 1`）。 */
+    isRepeatable?: boolean;
+    /** 科技等级上限（例如 `-1` 表示无限重复科技）。 */
+    levels?: number;
+    /** 科技前置网关标识（如 `gateway = robotics`）。 */
+    gateway?: string;
     file: string;
     line: number;
 }
@@ -70,131 +69,230 @@ export function applyTechLocalisation(
 
 // ─── Parser ──────────────────────────────────────────────────────────────────
 
+function isAtomToken(token: Token | undefined): token is Token {
+    return token?.type === TokenType.Identifier
+        || token?.type === TokenType.String
+        || token?.type === TokenType.Number;
+}
+
+function skipBalancedBlock(tokens: readonly Token[], openIndex: number): number {
+    let depth = 0;
+    let index = openIndex;
+    while (index < tokens.length) {
+        const tok = tokens[index]!;
+        if (tok.type === TokenType.LBrace) depth++;
+        else if (tok.type === TokenType.RBrace) {
+            depth--;
+            if (depth === 0) return index + 1;
+        } else if (tok.type === TokenType.EOF) {
+            return index;
+        }
+        index++;
+    }
+    return index;
+}
+
+/** 读取扁平 `{ item1 item2 ... }` 列表（跳过内部嵌套块与键值对键名）。 */
+function readFlatList(tokens: readonly Token[], openIndex: number): { items: string[]; next: number } {
+    const items: string[] = [];
+    let index = openIndex + 1;
+    while (index < tokens.length) {
+        const tok = tokens[index]!;
+        if (tok.type === TokenType.RBrace) return { items, next: index + 1 };
+        if (tok.type === TokenType.EOF) return { items, next: index };
+        if (tok.type === TokenType.LBrace) {
+            index = skipBalancedBlock(tokens, index);
+            continue;
+        }
+        const eq = tokens[index + 1];
+        if (isAtomToken(tok) && (eq?.type === TokenType.Equals || eq?.type === TokenType.Operator)) {
+            const rhs = tokens[index + 2];
+            if (rhs?.type === TokenType.LBrace) index = skipBalancedBlock(tokens, index + 2);
+            else index += 3;
+            continue;
+        }
+        if (isAtomToken(tok)) {
+            items.push(tok.value.trim());
+        }
+        index++;
+    }
+    return { items, next: index };
+}
+
+/** 同时以带 `@` 和不带 `@` 两种键名查表，兼容 `@[ @var + 1 ]` 与 `@[ var + 1 ]`。 */
+function evalTechNumber(raw: string | undefined, scriptValues: ReadonlyMap<string, number>): number | undefined {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith('@[')) {
+        if (!trimmed.endsWith(']')) return undefined;
+        // 将 `@foo` 归一成 `foo` 交给 NMathParser 求值
+        const expr = trimmed.slice(2, -1).replace(/@([A-Za-z_][A-Za-z0-9_]*)/g, '$1');
+        return evaluateMathExpression(expr, scriptValues);
+    }
+    if (trimmed.startsWith('@')) {
+        return scriptValues.get(trimmed) ?? scriptValues.get(trimmed.slice(1));
+    }
+    const value = Number.parseFloat(trimmed);
+    return Number.isFinite(value) ? value : undefined;
+}
+
+function parseBoolFlag(raw: string | undefined): boolean | undefined {
+    if (!raw) return undefined;
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'yes' || normalized === 'true') return true;
+    if (normalized === 'no' || normalized === 'false') return false;
+    return undefined;
+}
+
 /**
  * Parse a single technology file and return all tech nodes + prerequisite edges.
+ * 仅从科技块的直接顶层字段提取属性，子块（modifier / weight_modifier / ai_weight 等）一律跳过。
  */
 export function parseTechFile(content: string, filePath: string): TechGraph {
     const nodes: TechNode[] = [];
     const edges: TechEdge[] = [];
-    const scriptValues = parseScriptValues(content);
+    const tokens = tokenize(content);
+    // 同时保存 `@name` 与 `name`，以便 `@var` 直接查找与 `@[ ... ]` 表达式求值共用
+    const scriptValues = new Map<string, number>();
 
-    const lines = content.split(/\r?\n/);
-    let i = 0;
-
-    while (i < lines.length) {
-        const line = lines[i]!;
-        const trimmed = line.trim();
-
-        // Skip comments and empty lines
-        if (!trimmed || trimmed.startsWith('#')) { i++; continue; }
-
-        // Match top-level tech block: word = {
-        const blockMatch = trimmed.match(/^([a-zA-Z][a-zA-Z0-9_]*)[\s\t]*=[\s\t]*\{/);
-        if (blockMatch && !trimmed.startsWith('prerequisites') && !trimmed.startsWith('category')) {
-            const techId = blockMatch[1]!;
-            const startLine = i + 1;
-
-            // Gather the entire block content
-            let depth = 0;
-            const bodyLines: string[] = [];
-
-            // Count opening brace on this line (ignore comments)
-            const noCommentLine = trimmed.split('#')[0] || '';
-            for (const ch of noCommentLine) {
-                if (ch === '{') depth++;
-                else if (ch === '}') depth--;
-            }
-            bodyLines.push(trimmed);
-            i++;
-
-            while (i < lines.length && depth > 0) {
-                const innerLine = lines[i]!;
-                const innerTrimmed = innerLine.trim();
-                const innerNoComment = innerTrimmed.split('#')[0] || '';
-                for (const ch of innerNoComment) {
-                    if (ch === '{') depth++;
-                    else if (ch === '}') depth--;
-                }
-                bodyLines.push(innerTrimmed);
-                i++;
-            }
-
-            const body = bodyLines.join('\n');
-            const cleanBody = body.replace(/#[^\r\n]*/g, '');
-
-            // Only parse if it has an area field (confirms it's a tech block)
-            const areaMatch = cleanBody.match(/\barea\s*=\s*(\w+)/);
-            if (!areaMatch) continue;
-
-            const area = normalizeArea(areaMatch[1]!);
-            const tierMatch = cleanBody.match(/\btier\s*=\s*(\d+)/);
-            const costMatch = cleanBody.match(/\bcost\s*=\s*([@a-zA-Z0-9_.-]+)/);
-            const weightMatch = cleanBody.match(/\bweight\s*=\s*([@a-zA-Z0-9_.-]+)/);
-            const catMatch = cleanBody.match(/\bcategory\s*=\s*\{\s*([a-zA-Z0-9_]+)/);
-            const iconMatch = cleanBody.match(/\bicon\s*=\s*"?([a-zA-Z0-9_./\\-]+(?:\.(?:dds|png|tga|jpg|jpeg))?)"?/i);
-            const resolvedWeight = resolveScriptNumber(weightMatch?.[1], scriptValues);
-            const weight = resolvedWeight ?? 0;
-            const isRare = resolvedWeight === 0 || /\bweight\s*=\s*0\b/.test(cleanBody) || /\bis_rare\s*=\s*yes\b/.test(cleanBody);
-            const isDangerous = /\bis_dangerous\s*=\s*yes\b/.test(cleanBody);
-            const isStartTech = /\bstart_tech\s*=\s*yes\b/.test(cleanBody);
-
-            nodes.push({
-                id: techId,
-                area,
-                tier: tierMatch ? parseInt(tierMatch[1]!) : 0,
-                category: catMatch ? catMatch[1]! : '',
-                cost: resolveScriptNumber(costMatch?.[1], scriptValues) ?? 0,
-                weight,
-                icon: iconMatch ? iconMatch[1]! : '',
-                title: techId, // will be resolved to loc name later
-                description: undefined,
-                isRare,
-                isDangerous,
-                isStartTech,
-                file: filePath,
-                line: startLine,
-            });
-
-            // Extract prerequisites = { tech_a tech_b }
-            // Can be multi-line, so search the block body
-            const prereqMatch = cleanBody.match(/\bprerequisites\s*=\s*\{([^}]*)\}/s);
-            if (prereqMatch) {
-                const prereqContent = prereqMatch[1]!;
-                const prereqIds = prereqContent.trim().split(/[\s\n\r\t]+/)
-                    .map(s => s.replace(/^"|"$/g, ''))        // strip surrounding quotes
-                    .filter(s => /^[a-zA-Z][a-zA-Z0-9_]*$/.test(s));
-                for (const prereqId of prereqIds) {
-                    if (prereqId !== techId) {
-                        edges.push({ source: prereqId, target: techId });
-                    }
-                }
-            }
-
+    let index = 0;
+    while (index < tokens.length) {
+        const tok = tokens[index]!;
+        if (tok.type === TokenType.EOF) break;
+        if (tok.type === TokenType.LBrace) {
+            index = skipBalancedBlock(tokens, index);
+            continue;
+        }
+        const eq = tokens[index + 1];
+        const rhs = tokens[index + 2];
+        if (!isAtomToken(tok) || eq?.type !== TokenType.Equals || !rhs) {
+            index++;
             continue;
         }
 
-        i++;
+        // 顶层脚本变量定义：支持数字、`@other` 与 `@[ expr ]`
+        if (tok.value.startsWith('@') && rhs.type !== TokenType.LBrace) {
+            const evaluated = evalTechNumber(rhs.value, scriptValues);
+            if (evaluated !== undefined) {
+                scriptValues.set(tok.value, evaluated);
+                scriptValues.set(tok.value.slice(1), evaluated);
+            }
+            index += 3;
+            continue;
+        }
+
+        // 非块赋值跳过
+        if (rhs.type !== TokenType.LBrace) {
+            index += 3;
+            continue;
+        }
+
+        const techId = tok.value;
+        const startLine = tok.line;
+        let areaRaw: string | undefined;
+        let tier: number | undefined;
+        let cost: number | undefined;
+        let weight: number | undefined;
+        let category = '';
+        let icon = '';
+        let isRareFlag: boolean | undefined;
+        let isDangerous = false;
+        let isStartTech = false;
+        let levels: number | undefined;
+        let gateway: string | undefined;
+        const prereqIds: string[] = [];
+
+        let cursor = index + 3;
+        while (cursor < tokens.length) {
+            const child = tokens[cursor]!;
+            if (child.type === TokenType.RBrace) { cursor++; break; }
+            if (child.type === TokenType.EOF) break;
+            if (child.type === TokenType.LBrace) {
+                cursor = skipBalancedBlock(tokens, cursor);
+                continue;
+            }
+            const childEq = tokens[cursor + 1];
+            const childRhs = tokens[cursor + 2];
+            if (!isAtomToken(child) || (childEq?.type !== TokenType.Equals && childEq?.type !== TokenType.Operator) || !childRhs) {
+                cursor++;
+                continue;
+            }
+            const field = child.value.toLowerCase();
+            if (childRhs.type === TokenType.LBrace) {
+                if (field === 'category') {
+                    const list = readFlatList(tokens, cursor + 2);
+                    if (!category && list.items.length > 0) category = list.items[0]!;
+                    cursor = list.next;
+                    continue;
+                }
+                if (field === 'prerequisites') {
+                    const list = readFlatList(tokens, cursor + 2);
+                    for (const item of list.items) {
+                        if (/^[a-zA-Z][a-zA-Z0-9_]*$/.test(item)) prereqIds.push(item);
+                    }
+                    cursor = list.next;
+                    continue;
+                }
+                // 跳过 weight_modifier / ai_weight / modifier / potential 等子块，防止内部字段污染顶层属性
+                cursor = skipBalancedBlock(tokens, cursor + 2);
+                continue;
+            }
+
+            if (childEq.type === TokenType.Equals) {
+                if (field === 'area') areaRaw = childRhs.value;
+                else if (field === 'tier') tier = evalTechNumber(childRhs.value, scriptValues);
+                else if (field === 'cost') cost = evalTechNumber(childRhs.value, scriptValues);
+                else if (field === 'weight') weight = evalTechNumber(childRhs.value, scriptValues);
+                else if (field === 'icon') icon = childRhs.value;
+                else if (field === 'is_rare') isRareFlag = parseBoolFlag(childRhs.value);
+                else if (field === 'is_dangerous') isDangerous = parseBoolFlag(childRhs.value) === true;
+                else if (field === 'start_tech') isStartTech = parseBoolFlag(childRhs.value) === true;
+                else if (field === 'levels') levels = evalTechNumber(childRhs.value, scriptValues);
+                else if (field === 'gateway') gateway = childRhs.value;
+            }
+            cursor += 3;
+        }
+        index = cursor;
+
+        // 仅保留含 area 字段的顶层科技定义块
+        if (!areaRaw) continue;
+
+        const resolvedWeight = weight ?? 0;
+        // 显式 is_rare = no 优先于 weight = 0；未声明 is_rare 时保持既有判定（weight === 0 视为稀有）
+        const isRare = isRareFlag !== undefined ? isRareFlag : (weight === 0);
+        const node: TechNode = {
+            id: techId,
+            area: normalizeArea(areaRaw),
+            tier: tier !== undefined ? Math.trunc(tier) : 0,
+            category,
+            cost: cost ?? 0,
+            weight: resolvedWeight,
+            icon,
+            title: techId,
+            description: undefined,
+            isRare,
+            isDangerous,
+            isStartTech,
+            file: filePath,
+            line: startLine,
+        };
+        if (levels !== undefined) {
+            node.levels = Math.trunc(levels);
+            node.isRepeatable = levels === -1 || levels > 1;
+        }
+        if (gateway) node.gateway = gateway;
+        nodes.push(node);
+
+        const seenPrereq = new Set<string>();
+        for (const prereqId of prereqIds) {
+            if (prereqId === techId || seenPrereq.has(prereqId)) continue;
+            seenPrereq.add(prereqId);
+            edges.push({ source: prereqId, target: techId });
+        }
     }
 
     return { nodes, edges };
-}
-
-function parseScriptValues(content: string): Map<string, number> {
-    const values = new Map<string, number>();
-    const cleanContent = content.replace(/#[^\r\n]*/g, '');
-    const valuePattern = /^\s*(@[a-zA-Z0-9_.-]+)\s*=\s*([+-]?\d+(?:\.\d+)?)\s*$/gm;
-    let match: RegExpExecArray | null;
-    while ((match = valuePattern.exec(cleanContent)) !== null) {
-        values.set(match[1]!, parseFloat(match[2]!));
-    }
-    return values;
-}
-
-function resolveScriptNumber(token: string | undefined, scriptValues: Map<string, number>): number | undefined {
-    if (!token) return undefined;
-    if (token.startsWith('@')) return scriptValues.get(token);
-    const value = parseFloat(token);
-    return Number.isFinite(value) ? value : undefined;
 }
 
 function normalizeArea(area: string): TechArea {

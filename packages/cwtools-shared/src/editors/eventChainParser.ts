@@ -30,7 +30,9 @@ function parseNodes(tokens: Token[], start = 0, stopAtBrace = false): { nodes: P
         }
         const equals = tokens[index + 1];
         const rhs = tokens[index + 2];
-        if (!isPdxAtom(token) || equals?.type !== TokenType.Equals || !rhs) {
+        // 同时兼容 `=` 与比较运算符（`!=` / `<=` / `>=` / `<` / `>`），防止 trigger 条件被拆成无上下文 `$value`
+        const isRelOp = equals?.type === TokenType.Equals || equals?.type === TokenType.Operator;
+        if (!isPdxAtom(token) || !isRelOp || !rhs) {
             if (isPdxAtom(token)) {
                 nodes.push({ key: '$value', value: token.value, line: token.line });
             }
@@ -476,8 +478,18 @@ function findBlockEndLine(lines: readonly string[], startIndex: number): number 
     let depth = 0;
     let entered = false;
     for (let index = Math.max(0, startIndex); index < lines.length; index++) {
-        const line = lines[index]!.replace(/#.*$/, '');
-        for (const character of line) {
+        const line = lines[index]!;
+        let inString = false;
+        // 跳过字符串引号内与行内 `#` 注释中的花括号，防止事件标题/文案提前闭合块
+        for (let col = 0; col < line.length; col++) {
+            const character = line[col]!;
+            if (inString) {
+                if (character === '\\') { col++; continue; }
+                if (character === '"') inString = false;
+                continue;
+            }
+            if (character === '#') break;
+            if (character === '"') { inString = true; continue; }
             if (character === '{') {
                 depth++;
                 entered = true;

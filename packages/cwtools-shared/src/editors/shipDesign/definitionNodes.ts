@@ -5,6 +5,7 @@
  * numeric resolution and safe typed field accessors (no vscode dependency).
  */
 
+import { evaluateMathExpression } from '../exprEval';
 import { TokenType, tokenize, type Token } from '../pdxTokenizer';
 
 export interface DefinitionScalar {
@@ -102,8 +103,8 @@ export function parseDefinitionFile(text: string): DefinitionFile {
     const variables = new Map<string, number>();
     for (const field of body.fields) {
         if (field.kind === 'scalar' && field.key.startsWith('@')) {
-            const value = Number.parseFloat(field.value.replace(/%$/, ''));
-            if (Number.isFinite(value)) variables.set(normalized(field.key), value);
+            const value = resolveDefinitionNumber(field.value, variables);
+            if (value !== undefined && Number.isFinite(value)) variables.set(normalized(field.key), value);
         }
     }
     return { fields: body.fields, variables };
@@ -139,10 +140,24 @@ export function definitionBoolean(fields: readonly DefinitionNode[], key: string
     return undefined;
 }
 
+/** 解析定义文件数值：兼容字面量、`50%`、`@var` 与 `@[ expr ]` 常量表达式。 */
 export function resolveDefinitionNumber(raw: string, variables: ReadonlyMap<string, number>): number | undefined {
-    const direct = Number.parseFloat(raw.replace(/%$/, ''));
-    if (Number.isFinite(direct) && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/.test(raw)) return direct;
-    return variables.get(normalized(raw));
+    const trimmed = raw.trim();
+    const direct = Number.parseFloat(trimmed.replace(/%$/, ''));
+    if (Number.isFinite(direct) && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/.test(trimmed)) return direct;
+    if (trimmed.startsWith('@[') && trimmed.endsWith(']')) {
+        // 将 `@foo` 转为小写无 `@` 键，与 `variables` 归一化键名对齐
+        const foldedVars = new Map<string, number>();
+        for (const [key, value] of variables) {
+            const rawKey = key.startsWith('@') ? key.slice(1) : key;
+            foldedVars.set(rawKey.toLowerCase(), value);
+        }
+        const expr = trimmed.slice(2, -1)
+            .replace(/@([A-Za-z_][A-Za-z0-9_]*)/g, (_, name: string) => name.toLowerCase())
+            .replace(/[A-Za-z_][A-Za-z0-9_]*/g, name => name.toLowerCase());
+        return evaluateMathExpression(expr, foldedVars);
+    }
+    return variables.get(normalized(trimmed));
 }
 
 export function definitionNumber(

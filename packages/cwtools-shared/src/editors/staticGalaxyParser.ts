@@ -11,6 +11,7 @@
  * - `coordinate_transform` applies to later declarations in document order.
  * - Unknown fields are preserved and never reported as errors.
  */
+import { evaluateMathExpression } from './exprEval';
 import { Token, TokenType, tokenize } from './pdxTokenizer';
 import type {
     StaticGalaxyAxis,
@@ -305,8 +306,27 @@ function cloneTransformState(state: TransformState): TransformState {
     return { x: { ...state.x }, y: { ...state.y }, z: { ...state.z } };
 }
 
-function scalarNumber(node: PdxAssignmentNode | undefined): number | undefined {
+/** 求值静态数值、`@var` 或 `@[ expr ]` 常量表达式（供只读展示；写回仍严格要求字面量 span）。 */
+function evaluateStaticNumber(raw: string | undefined, variables: ReadonlyMap<string, number>): number | undefined {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith('@[')) {
+        if (!trimmed.endsWith(']')) return undefined;
+        // NMathParser 变量名不带 `@` 前缀，因此先把表达式里的 `@var` 剥去 `@`
+        const expr = trimmed.slice(2, -1).replace(/@([A-Za-z_][A-Za-z0-9_]*)/g, '$1');
+        return evaluateMathExpression(expr, variables);
+    }
+    if (trimmed.startsWith('@')) {
+        return variables.get(trimmed) ?? variables.get(trimmed.slice(1));
+    }
+    const n = parseFloat(trimmed);
+    return Number.isFinite(n) ? n : undefined;
+}
+
+function scalarNumber(node: PdxAssignmentNode | undefined, variables?: ReadonlyMap<string, number>): number | undefined {
     if (!node || node.valueKind === 'block' || node.valueKind === 'none') return undefined;
+    if (variables) return evaluateStaticNumber(node.value, variables);
     const n = parseFloat(node.value ?? '');
     return Number.isFinite(n) ? n : undefined;
 }
@@ -357,11 +377,10 @@ function parseAxis(
         }
     }
 
-    if (node.value && node.value.startsWith('@') && !node.value.startsWith('@[')) {
-        const resolved = variables.get(node.value);
+    if (node.value && node.value.startsWith('@')) {
+        const resolved = evaluateStaticNumber(node.value, variables);
         if (resolved !== undefined) {
-            // Resolved for display, but the token is a variable reference —
-            // write-back must not replace it with a literal.
+            // 变量引用与 @[ expr ] 表达式仅用于只读展示，不附带字面量 span 以禁止写回覆盖表达式
             return { kind: 'fixed', value: resolved };
         }
     }
@@ -482,10 +501,13 @@ export function parseStaticGalaxy(text: string): StaticGalaxyParseResult {
     let scenarioIndex = 0;
 
     for (const node of ast) {
-        // Track top-level numeric @variables for display resolution.
-        if (node.key.startsWith('@') && node.valueKind === 'number') {
-            const n = parseFloat(node.value ?? '');
-            if (Number.isFinite(n)) variables.set(node.key, n);
+        // 收集顶层 `@var`（同时支持纯数值、`@other` 与 `@[ expr ]` 常量表达式），双写带/不带 `@` 键名
+        if (node.key.startsWith('@') && node.valueKind !== 'block' && node.valueKind !== 'none') {
+            const n = evaluateStaticNumber(node.value, variables);
+            if (n !== undefined) {
+                variables.set(node.key, n);
+                variables.set(node.key.slice(1), n);
+            }
             continue;
         }
         if (node.key !== 'static_galaxy_scenario' || node.valueKind !== 'block' || !node.children) continue;
@@ -535,7 +557,7 @@ function parseScenario(
     for (const child of children) {
         switch (child.key) {
             case 'coordinate_transform': {
-                updateTransformState(transform, child);
+                updateTransformState(transform, child, variables);
                 sawTransform = true;
                 break;
             }
@@ -715,14 +737,20 @@ function resolveEndpoint(
     return matches[0]!.nodeKey;
 }
 
-function updateTransformState(state: TransformState, node: PdxAssignmentNode): void {
+/**
+ * 按文档顺序合成 `coordinate_transform` 仿射变换。
+ * 已对照 Stellaris 4.6 反编译源码 `CCoordinateTransformation::TransformAxis` 与
+ * `CStatInterval<CFixedPoint>`（内部存储 `{ min, width }`，add/sub 仅平移 min，
+ * mul/div 等比缩放 min 与 width）验证与 `[min*mul+add, max*mul+add]` 完全等价。
+ */
+function updateTransformState(state: TransformState, node: PdxAssignmentNode, variables: ReadonlyMap<string, number>): void {
     for (const axisKey of ['x', 'y', 'z'] as const) {
         const axisNode = findChild(node.children, axisKey);
         if (!axisNode?.children) continue;
         let t = state[axisKey];
         // Operations apply in document order (add/sub/mul/div).
         for (const op of axisNode.children) {
-            const operand = scalarNumber(op);
+            const operand = scalarNumber(op, variables);
             if (operand === undefined) {
                 if (op.key === 'add' || op.key === 'sub' || op.key === 'mul' || op.key === 'div') {
                     t = { ...t, invertible: false, reason: `transform operand ${op.key} is not a finite number` };
@@ -831,11 +859,10 @@ function parseNebula(
     const y = parseAxis(positionChildren, 'y', variables);
     const z = parseAxis(positionChildren, 'z', variables);
     const radiusNode = findChild(children, 'radius');
-    const radius = scalarNumber(radiusNode) ?? null;
-    // Literal numeric radius keeps its token span for write-back. A missing
-    // radius can be inserted at the end of the nebula block; a non-literal
-    // radius key (variable/expression) blocks radius editing entirely.
-    const radiusSpan = radius !== null && radiusNode?.valueSpan ? { ...radiusNode.valueSpan } : undefined;
+    const isLiteralRadius = radiusNode?.valueKind === 'number';
+    const radius = scalarNumber(radiusNode, variables) ?? null;
+    // 仅字面量数字 radius 保留 span 允许写回；变量/表达式仅用于展示，禁止写回覆盖。
+    const radiusSpan = isLiteralRadius && radius !== null && radiusNode?.valueSpan ? { ...radiusNode.valueSpan } : undefined;
     const radiusWritable = radiusSpan !== undefined || (radiusNode === undefined && node.blockSpan !== undefined);
 
     const diagnostics: StaticGalaxyDiagnosticView[] = [

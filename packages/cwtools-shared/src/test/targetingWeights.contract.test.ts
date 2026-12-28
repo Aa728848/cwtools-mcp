@@ -392,4 +392,22 @@ describe('Stellaris targeting weight chain', () => {
         expect(ok.error).to.equal(undefined);
         expect((ok.shipChain as { W1: number }).W1).to.be.closeTo(0.8696, 0.001);
     });
+
+    it('clamps target evasion to SHIP_MAX_EVASION (0.9) matching 4.6 CalcEvasion', () => {
+        const capped = computeTargetingChain(chain({
+            target: {
+                sizeMultiplier: 5, evasion: 1.5, distance: 72,
+                hull: 240, shield: 0, armor: 0, armed: true,
+            },
+        }));
+        const atMax = computeTargetingChain(chain({
+            target: {
+                sizeMultiplier: 5, evasion: 0.9, distance: 72,
+                hull: 240, shield: 0, armor: 0, armed: true,
+            },
+        }));
+        expect(capped.shipChain.evasionDelta).to.be.closeTo(0.9, 1e-9);
+        expect(capped.shipChain.evasionFactor).to.be.closeTo(atMax.shipChain.evasionFactor, 1e-9);
+        expect(capped.weapon.p).to.be.closeTo(atMax.weapon.p, 1e-9);
+    });
 });
