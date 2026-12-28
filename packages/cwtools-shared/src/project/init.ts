@@ -17,7 +17,7 @@ export interface InitializeProjectArgs {
 
 interface KnowledgeSnapshot {
   ok: boolean;
-  status: 'ready' | 'partial' | 'stale' | 'loading' | 'unavailable' | 'error';
+  status: 'ready' | 'partial' | 'stale' | 'missing' | 'loading' | 'unavailable' | 'error';
   schemaVersion?: number;
   capabilityVersions?: Record<string, number>;
   capabilityStatus?: Record<string, 'ready' | 'unavailable'>;
@@ -226,12 +226,20 @@ async function exportKnowledge(host: HostServices, profile: ProjectProfile, args
   const paths = manifestPaths(host.workspaceRoot);
   fs.mkdirSync(paths.knowledgeRoot, { recursive: true });
   let lastError: Error | undefined;
-  for (const delay of [0, 2000, 5000]) {
+  let mode = args.mode;
+  let changedFiles = args.changedFiles;
+  let domains = args.domains;
+  let fellBackToFull = false;
+  let skipNextDelay = false;
+  const retryDelays = [0, 2000, 5000];
+  for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+    const delay = skipNextDelay ? 0 : retryDelays[attempt]!;
+    skipNextDelay = false;
     throwIfAborted(signal);
     if (delay > 0) await waitForRetry(delay, signal);
     const raw = await host.lsp.executeCommand('cwtools.ai.exportProjectKnowledge', [{
-      domains: args.domains,
-      changedFiles: args.changedFiles,
+      domains,
+      changedFiles,
       maxDefinitions: 100000,
       maxTopologyFiles: 1200,
       maxEdges: 8000,
@@ -241,12 +249,24 @@ async function exportKnowledge(host: HostServices, profile: ProjectProfile, args
       databasePath: paths.databasePath,
       workspaceRoot: path.resolve(host.workspaceRoot),
       vanillaRoot: host.vanillaCache?.gamePath,
-      generationMode: args.mode,
+      generationMode: mode,
     }], { timeoutMs: 600000, ...(signal ? { signal } : {}) });
     if (raw === null || raw === undefined) throw new Error('CWTools exportProjectKnowledge returned no response.');
     const snapshot = asRecord(raw) as unknown as KnowledgeSnapshot;
     if (snapshot.ok === true) return snapshot;
     lastError = new Error(snapshot.error || 'CWTools project knowledge export failed.');
+    // Incremental exports decline graph-wide edits (.gfx/.asset/.gui/.shader/.fxh),
+    // empty changedFiles, or missing DBs; fall back to a full rebuild instead of
+    // retrying incremental and marking manifest.json unavailable.
+    if (mode === 'incremental' && !fellBackToFull && (snapshot.status === 'stale' || snapshot.status === 'missing')) {
+      mode = 'full';
+      changedFiles = [];
+      domains = [];
+      fellBackToFull = true;
+      skipNextDelay = true;
+      attempt--;
+      continue;
+    }
     if (snapshot.status !== 'loading' && snapshot.status !== 'stale') break;
   }
   throw lastError ?? new Error('CWTools project knowledge export is unavailable.');

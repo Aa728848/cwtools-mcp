@@ -137,6 +137,49 @@ describe('initialize_project shared host contract', () => {
     expect(manifest.staleReasons).to.include('lsp_export_unavailable');
   });
 
+  it('falls back to a full rebuild when incremental export reports stale or missing', async () => {
+    const calls: Array<{ generationMode: string; changedFiles: string[]; domains: string[] }> = [];
+    const lsp: LspHost = {
+      async executeCommand(command, args) {
+        if (command === 'cwtools.ai.getValidationStatus') return { modelReadyForKnowledgeExport: true, loading: { phase: 'ready' } };
+        expect(command).to.equal('cwtools.ai.exportProjectKnowledge');
+        const options = args[0] as { databasePath: string; generationMode: string; changedFiles: string[]; domains: string[] };
+        calls.push({
+          generationMode: options.generationMode,
+          changedFiles: options.changedFiles,
+          domains: options.domains,
+        });
+        if (options.generationMode === 'incremental') {
+          return {
+            ok: false,
+            status: 'stale',
+            error: 'This change affects graph-wide project knowledge and will be rebuilt on the next project load.',
+          };
+        }
+        fs.mkdirSync(path.dirname(options.databasePath), { recursive: true });
+        fs.writeFileSync(options.databasePath, 'sqlite-full-fallback', 'utf8');
+        return {
+          ok: true, status: 'ready', schemaVersion: 7, game: 'stellaris', generatedAtUnixMs: 2,
+          generationMode: 'full', projectRoots: [root], domains: [{ id: 'common' }], counts: { definitions: 2 },
+        };
+      },
+      async sendRequest() { throw new Error('unexpected request'); },
+    };
+    const result = await initializeProjectWithHost(hostWith(lsp), {
+      mode: 'incremental',
+      changedFiles: ['gfx/particles/example.gfx'],
+      domains: ['interface'],
+    });
+    expect(result.ok).to.equal(true);
+    expect(calls).to.deep.equal([
+      { generationMode: 'incremental', changedFiles: ['gfx/particles/example.gfx'], domains: ['interface'] },
+      { generationMode: 'full', changedFiles: [], domains: [] },
+    ]);
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, '.cwtools/project/knowledge/manifest.json'), 'utf8'));
+    expect(manifest.status).to.equal('ready');
+    expect(manifest.staleReasons).to.deep.equal([]);
+  });
+
   it('refuses unsupported workspaces without touching project files', async () => {
     let lspCalled = false;
     const lsp: LspHost = {
