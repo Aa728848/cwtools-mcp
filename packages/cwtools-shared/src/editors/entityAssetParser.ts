@@ -35,6 +35,8 @@ export interface MeshSettingOverride {
     textureDiffuse?: string;
     textureNormal?: string;
     textureSpecular?: string;
+    /** 原版 `.gfx` 顶点偏移贴图（`texture_wpo`） */
+    textureWpo?: string;
     shader?: string;
 }
 
@@ -103,6 +105,8 @@ export interface MeshDefinition {
     name: string;
     file: string;         // relative path like "gfx/models/ships/xxx.mesh"
     scale?: number;
+    /** 原版 `.gfx` 剔除距离（`cull_distance`） */
+    cullDistance?: number;
     meshSettings: MeshSettingOverride[];
     animations?: Record<string, string>;
 }
@@ -220,12 +224,13 @@ function parseMeshSettingBlock(ctx: ParseCtx): MeshSettingOverride {
         const eq = peek(ctx);
         if (eq?.value !== '=') continue;
         advance(ctx); // skip '='
-        switch (key) {
+        switch (key.toLowerCase()) {
             case 'index': ms.index = parseInt(advance(ctx)!.value); break;
             case 'name': ms.name = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'texture_diffuse': ms.textureDiffuse = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'texture_normal': ms.textureNormal = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'texture_specular': ms.textureSpecular = advance(ctx)!.value.replace(/"/g, ''); break;
+            case 'texture_wpo': ms.textureWpo = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'shader': ms.shader = advance(ctx)!.value.replace(/"/g, ''); break;
             default: {
                 const next = peek(ctx);
@@ -501,10 +506,11 @@ function parsePdxMeshBlock(ctx: ParseCtx): MeshDefinition {
         const eq = peek(ctx);
         if (eq?.value !== '=') continue;
         advance(ctx); // skip '='
-        switch (key) {
+        switch (key.toLowerCase()) {
             case 'name': mesh.name = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'file': mesh.file = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'scale': mesh.scale = parseNumber(ctx); break;
+            case 'cull_distance': mesh.cullDistance = parseNumber(ctx); break;
             case 'meshsettings': mesh.meshSettings.push(parseMeshSettingBlock(ctx)); break;
             case 'animation': {
                 const anim = parseAnimationBlock(ctx);
@@ -575,7 +581,7 @@ export function parseGfxFile(content: string): MeshDefinition[] {
 
     while (ctx.pos < ctx.tokens.length) {
         const t = peek(ctx)!;
-        if (t.value === 'pdxmesh') {
+        if (t.value.toLowerCase() === 'pdxmesh') {
             advance(ctx); // skip 'pdxmesh'
             const eq = peek(ctx);
             if (eq?.value === '=') {
@@ -630,19 +636,25 @@ export function buildEntityGraph(
         }
     }
 
-    // Resolve clone inheritance
+    // 递归解析 clone 多层继承链（带环路检测，避免多级 clone 丢失网格或属性）
+    const resolveClone = (entity: EntityDefinition, visited: Set<string>): void => {
+        if (!entity.clone || visited.has(entity.name)) return;
+        const parent = graph.entities.get(entity.clone);
+        if (!parent || visited.has(parent.name)) return;
+        visited.add(entity.name);
+        resolveClone(parent, visited);
+        if (!entity.pdxmesh) entity.pdxmesh = parent.pdxmesh;
+        if (entity.scale === undefined) entity.scale = parent.scale;
+        if (entity.playbackRate === undefined) entity.playbackRate = parent.playbackRate;
+        if (!entity.gameData && parent.gameData) entity.gameData = parent.gameData;
+        if (!entity.defaultState && parent.defaultState) entity.defaultState = parent.defaultState;
+        if (entity.states.length === 0) entity.states = [...parent.states];
+        if (entity.locators.length === 0) entity.locators = [...parent.locators];
+        if (entity.attaches.length === 0) entity.attaches = [...parent.attaches];
+        if (entity.meshSettings.length === 0) entity.meshSettings = [...parent.meshSettings];
+    };
     for (const [, entity] of graph.entities) {
-        if (entity.clone) {
-            const parent = graph.entities.get(entity.clone);
-            if (parent) {
-                if (!entity.pdxmesh) entity.pdxmesh = parent.pdxmesh;
-                if (entity.scale === undefined) entity.scale = parent.scale;
-                if (entity.states.length === 0) entity.states = [...parent.states];
-                if (entity.locators.length === 0) entity.locators = [...parent.locators];
-                if (entity.attaches.length === 0) entity.attaches = [...parent.attaches];
-                if (entity.meshSettings.length === 0) entity.meshSettings = [...parent.meshSettings];
-            }
-        }
+        if (entity.clone) resolveClone(entity, new Set());
     }
 
     return graph;

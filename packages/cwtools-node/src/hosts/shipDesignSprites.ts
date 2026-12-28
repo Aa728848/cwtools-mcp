@@ -37,7 +37,7 @@ const MAX_TEXTURE_CACHE_BYTES = 16 * 1024 * 1024;
 const MAX_ICON_CACHE = 256;
 const SPRITE_BLOCKS = new Set([
     'spritetype', 'corneredtilespritetype', 'frameanimatedspritetype',
-    'flagspritetype', 'textspritetype', 'progressbartype', 'portraittype',
+    'flagspritetype', 'textspritetype', 'progressbartype', 'portraittype', 'piecharttype',
 ]);
 
 function key(value: string): string {
@@ -51,6 +51,8 @@ function collectSprites(fields: readonly DefinitionNode[], index: Map<string, Sp
             if (name && !index.has(key(name))) {
                 const textureFile = definitionString(block.fields, 'texturefile')
                     ?? definitionString(block.fields, 'textureFile')
+                    ?? definitionString(block.fields, 'textureFile2')
+                    ?? definitionString(block.fields, 'textureFile1')
                     ?? definitionString(block.fields, 'masking_texture')
                     ?? '';
                 const variables = new Map<string, number>();

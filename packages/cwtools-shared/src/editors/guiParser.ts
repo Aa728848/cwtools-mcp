@@ -38,6 +38,11 @@ export interface SpriteInfo {
     borderSize?: { x: number; y: number };
     sprite_sheet_sprite_type?: string;
     default_frame?: number;
+    /** 进度条双层贴图/颜色与饼图尺寸信息 */
+    texturefile1?: string;
+    texturefile2?: string;
+    pieSize?: number;
+    horizontal?: boolean;
 }
 
 
@@ -107,10 +112,15 @@ export class PdxTokenParser {
         const keyToken = this.advance();
         if (keyToken.type === TokenType.EOF) return null;
 
-        // Variable definition: @VAR = value
+        // Variable definition: @VAR = value（支持 @[ expr ] 表达式求值）
         if (keyToken.value.startsWith('@') && this.peek().type === TokenType.Equals) {
             this.advance(); // skip =
             const valToken = this.advance();
+            if (valToken.value.startsWith('@[')) {
+                const evaluated = this.evaluateExpression(valToken.value);
+                this.variables.set(keyToken.value, evaluated);
+                return null;
+            }
             const numVal = parseFloat(valToken.value);
             if (!isNaN(numVal) && valToken.type !== TokenType.String) {
                 this.variables.set(keyToken.value, numVal);
@@ -173,8 +183,9 @@ export class PdxTokenParser {
 
             // 1. Exact string match for '@foo'
             inner = inner.split(k).join(String(v));
-            // 2. Word boundary match for 'foo'
-            const regex = new RegExp(`\\b${rawKey}\\b`, 'g');
+            // 2. Word boundary match for 'foo'（转义正则特殊字符防止报错）
+            const escaped = rawKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const regex = new RegExp(`\\b${escaped}\\b`, 'g');
             inner = inner.replace(regex, String(v));
         }
         
@@ -206,6 +217,7 @@ const GUI_ELEMENT_TYPES = new Set([
     'OverlappingElementsBoxType', 'overlappingElementsBoxType',
     'positionType', 'browserType', 'gridBoxType', 'windowType',
     'dropDownBoxType', 'expandButton', 'expandedWindow',
+    'track', 'slider', 'decreaseButton', 'increaseButton',
     // Case-insensitive aliases found in real game/mod files
     'ButtonType', 'IconType', 'ContainerWindowType',
 ]);
@@ -240,13 +252,19 @@ function normalizeTypeKey(key: string): string {
 }
 
 function numProp(nodes: PdxNode[], key: string): number | undefined {
-    const n = nodes.find(n => n.key === key && typeof n.value === 'number');
-    return n?.value as number | undefined;
+    const exact = nodes.find(n => n.key === key && typeof n.value === 'number');
+    if (exact) return exact.value as number;
+    const lower = key.toLowerCase();
+    const ci = nodes.find(n => n.key.toLowerCase() === lower && typeof n.value === 'number');
+    return ci?.value as number | undefined;
 }
 
 function strProp(nodes: PdxNode[], key: string): string | undefined {
-    const n = nodes.find(n => n.key === key && n.value !== undefined);
-    return n !== undefined ? String(n.value) : undefined;
+    const exact = nodes.find(n => n.key === key && n.value !== undefined);
+    if (exact) return String(exact.value);
+    const lower = key.toLowerCase();
+    const ci = nodes.find(n => n.key.toLowerCase() === lower && n.value !== undefined);
+    return ci !== undefined ? String(ci.value) : undefined;
 }
 
 function getPos(nodes: PdxNode[]): { x: number; y: number } {
@@ -347,7 +365,8 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
     const spriteDefType = spriteInfo?.spriteDefType;
     const noOfFrames = spriteInfo?.noOfFrames;
 
-    const frame = numProp(nodes, 'frame');
+    // 控件未显式指定 frame 时回退使用精灵定义的 default_frame
+    const frame = numProp(nodes, 'frame') ?? spriteInfo?.default_frame;
 
     const text = strProp(nodes, 'text');
     const font = strProp(nodes, 'font');
@@ -362,7 +381,7 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
     const centerPositionStr = strProp(nodes, 'centerPosition');
     const centerPosition = centerPositionStr === 'yes';
 
-    // Extra properties
+    // Extra properties（保留 vertical_alignment、buttonText、text_color_code、mirror、verticalScrollbar/horizontalScrollbar、pieSize 等供预览器消费）
     const skipKeys = new Set([
         'name', 'position', 'size', 'orientation', 'Orientation', 'origo',
         'alwaystransparent', 'alwaysTransparent', 'clipping',
@@ -380,6 +399,12 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
         if (!skipKeys.has(n.key) && n.value !== undefined && !n.children) {
             properties[n.key] = n.value;
         }
+    }
+    if (spriteInfo?.pieSize !== undefined && properties['pieSize'] === undefined) {
+        properties['pieSize'] = spriteInfo.pieSize;
+    }
+    if (spriteInfo?.horizontal !== undefined && properties['horizontal'] === undefined) {
+        properties['horizontal'] = spriteInfo.horizontal;
     }
     // Also record compound property lines (position, size blocks)
     const posNode = nodes.find(n => n.key === 'position' && n.children);
@@ -491,26 +516,33 @@ export function parseGuiFile(content: string, spriteIndex: Map<string, SpriteInf
     }
     extractTemplates(elements);
 
-    // 2. Inject scrollbars into containers that use them
+    // 2. Inject scrollbars into containers that use them（支持 scrollbarType / verticalScrollbar / horizontalScrollbar）
     function injectScrollbars(els: GuiElement[]) {
         for (const el of els) {
+            const sbCandidates: Array<{ name: string; forceHorz?: boolean }> = [];
             const rawSbName = el.properties['scrollbartype'] ?? el.properties['scrollbarType'];
-            if (rawSbName && typeof rawSbName === 'string') {
-                const sbName = rawSbName.replace(/['"]/g, '');
+            if (rawSbName && typeof rawSbName === 'string') sbCandidates.push({ name: rawSbName });
+            const rawVSb = el.properties['verticalScrollbar'] ?? el.properties['verticalscrollbar'];
+            if (rawVSb && typeof rawVSb === 'string') sbCandidates.push({ name: rawVSb, forceHorz: false });
+            const rawHSb = el.properties['horizontalScrollbar'] ?? el.properties['horizontalscrollbar'];
+            if (rawHSb && typeof rawHSb === 'string') sbCandidates.push({ name: rawHSb, forceHorz: true });
+
+            for (const cand of sbCandidates) {
+                const sbName = cand.name.replace(/['"]/g, '');
                 const tmpl = templates.get(sbName);
                 if (tmpl) {
                     const sb: GuiElement = JSON.parse(JSON.stringify(tmpl));
-                    const isHorz = sb.properties['horizontal'] === 'yes' || sb.properties['horizontal'] === 1;
+                    const isHorz = cand.forceHorz ?? (sb.properties['horizontal'] === 'yes' || sb.properties['horizontal'] === 1);
                     if (isHorz) {
                         sb.position.y += el.size.height;
-                        if (!sb.size.width) sb.size.width = el.size.width; 
+                        if (!sb.size.width) sb.size.width = el.size.width;
                     } else {
                         sb.position.x += el.size.width;
                         if (!sb.size.height) sb.size.height = el.size.height;
                     }
                     el.children.push(sb);
                 } else {
-                    const isHorz = sbName.toLowerCase().includes('horizontal');
+                    const isHorz = cand.forceHorz ?? sbName.toLowerCase().includes('horizontal');
                     el.children.push({
                         type: 'scrollbarType',
                         name: `(scrollbar: ${sbName})`,
@@ -542,23 +574,28 @@ export function parseGuiFile(content: string, spriteIndex: Map<string, SpriteInf
         }
     }
 
-    // 4. Inject option templates into listBoxType / smoothListboxType elements
+    // 4. Inject option templates into listBoxType / smoothListboxType elements（优先匹配名称含 option 的列表，避免误塞无关列表）
     if (optionTemplates.length > 0) {
-        function injectOptionTemplates(els: GuiElement[]) {
+        const listboxes: GuiElement[] = [];
+        const collectListboxes = (els: GuiElement[]) => {
             for (const el of els) {
                 if (el.type === 'listBoxType' || el.type === 'listboxType' || el.type === 'smoothListboxType') {
-                    // Check if the listbox name contains 'option' or just inject the first template
-                    const tmpl = optionTemplates[0];
-                    if (tmpl) {
-                        const copy: GuiElement = JSON.parse(JSON.stringify(tmpl));
-                        copy.position = { x: 0, y: 0 };
-                        el.children.push(copy);
-                    }
+                    listboxes.push(el);
                 }
-                injectOptionTemplates(el.children);
+                collectListboxes(el.children);
+            }
+        };
+        collectListboxes(elements);
+        const optionLists = listboxes.filter(l => l.name.toLowerCase().includes('option'));
+        const targets = optionLists.length > 0 ? optionLists : (listboxes.length === 1 ? listboxes : []);
+        const tmpl = optionTemplates[0];
+        if (tmpl) {
+            for (const el of targets) {
+                const copy: GuiElement = JSON.parse(JSON.stringify(tmpl));
+                copy.position = { x: 0, y: 0 };
+                el.children.push(copy);
             }
         }
-        injectOptionTemplates(elements);
     }
 
     return elements;
@@ -570,18 +607,31 @@ export function parseGuiGfxFile(content: string): SpriteInfo[] {
     const rootNodes = parser.parse();
     const sprites: SpriteInfo[] = [];
 
+    const SPRITE_DEF_CANONICAL: Record<string, string> = {
+        spritetype: 'spriteType',
+        corneredtilespritetype: 'corneredTileSpriteType',
+        frameanimatedspritetype: 'frameAnimatedSpriteType',
+        flagspritetype: 'flagSpriteType',
+        textspritetype: 'textSpriteType',
+        progressbartype: 'progressbartype',
+        portraittype: 'portraitType',
+        piecharttype: 'pieChartType',
+    };
+
     function findSprites(nodes: PdxNode[]) {
         for (const node of nodes) {
-            const isSprite = ['spriteType', 'corneredTileSpriteType', 'frameAnimatedSpriteType',
-                'flagSpriteType', 'textSpriteType', 'progressbartype', 'portraitType'].includes(node.key);
-            if (isSprite && node.children) {
+            const canonical = SPRITE_DEF_CANONICAL[node.key.toLowerCase()];
+            if (canonical && node.children) {
                 const name = strProp(node.children, 'name');
+                const texturefile1 = strProp(node.children, 'textureFile1');
+                const texturefile2 = strProp(node.children, 'textureFile2');
                 const texturefile = strProp(node.children, 'texturefile')
-                    ?? strProp(node.children, 'textureFile')
-                    ?? strProp(node.children, 'masking_texture'); // portraitType uses this
+                    ?? texturefile2
+                    ?? texturefile1
+                    ?? strProp(node.children, 'masking_texture'); // portraitType 使用 masking_texture
                 if (name) {
                     let borderSize: { x: number; y: number } | undefined;
-                    const bsNode = node.children.find(c => c.key === 'borderSize' && c.children);
+                    const bsNode = node.children.find(c => c.key.toLowerCase() === 'bordersize' && c.children);
                     if (bsNode && bsNode.children) {
                         const bx = numProp(bsNode.children, 'x') ?? 0;
                         const by = numProp(bsNode.children, 'y') ?? 0;
@@ -589,7 +639,22 @@ export function parseGuiGfxFile(content: string): SpriteInfo[] {
                     }
                     const sprite_sheet_sprite_type = strProp(node.children, 'sprite_sheet_sprite_type');
                     const default_frame = numProp(node.children, 'default_frame');
-                    sprites.push({ name, texturefile: texturefile ?? '', noOfFrames: numProp(node.children, 'noOfFrames'), spriteDefType: node.key, borderSize, sprite_sheet_sprite_type, default_frame });
+                    const pieSize = canonical === 'pieChartType' ? numProp(node.children, 'size') : undefined;
+                    const horzStr = strProp(node.children, 'horizontal');
+                    const horizontal = horzStr ? horzStr.toLowerCase() !== 'no' : undefined;
+                    sprites.push({
+                        name,
+                        texturefile: texturefile ?? '',
+                        noOfFrames: numProp(node.children, 'noOfFrames'),
+                        spriteDefType: canonical,
+                        borderSize,
+                        sprite_sheet_sprite_type,
+                        default_frame,
+                        texturefile1,
+                        texturefile2,
+                        pieSize,
+                        horizontal,
+                    });
                 }
             }
             if (node.children) findSprites(node.children);
