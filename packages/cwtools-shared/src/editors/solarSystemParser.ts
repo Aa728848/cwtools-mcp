@@ -45,6 +45,8 @@ export interface BodyInstanceCoord {
     orbitAngle: number;
 }
 
+export type MegastructureBuildType = 'around_planet' | 'inside_gravity_well' | 'outside_gravity_well';
+
 export interface SystemMegastructure {
     type: string;
     name?: string;
@@ -54,6 +56,13 @@ export interface SystemMegastructure {
     orbitDistance: ValueOrRange;
     orbitAngle: ValueOrRange;
     randomPos: boolean;
+    /** 若定义已知，记录该巨构的 build_type（用于 random_pos 距离分布） */
+    buildType?: MegastructureBuildType;
+    /** 宿主天体的起始行号（供 scales_with_planet / scale_offset / rotate_to_center 关联） */
+    hostBodyLine?: number;
+    /** 轨道中心坐标（供 rotate_to_center = yes 计算指向向量） */
+    centerX?: number;
+    centerY?: number;
     line: number;
     endLine: number;
     /** 解析后的星系空间坐标（2D 平面 X/Y，单位与轨道半径一致） */
@@ -83,6 +92,10 @@ export interface SystemAmbientObject {
     use3dLocation?: boolean;
     entityFaceObjectRef?: string;
     baseAngleTowardsRef?: string;
+    /** 若定位到有效天体，记录其起始行号（供 use_3d_location / entity_scale_to_size 关联） */
+    locationBodyLine?: number;
+    /** 是否显式指定了朝向目标（否则按引擎默认做随机 Y 轴旋转） */
+    hasFaceTarget?: boolean;
     repeatCount: number;
     line: number;
     endLine: number;
@@ -830,6 +843,9 @@ function resolveMegastructure(
     targetMap: Map<string, BodyCoord>,
     bodyCoords: Map<CelestialBody, BodyCoord>,
     starCoord: BodyCoord,
+    innerRadius: number,
+    outerRadius: number,
+    megastructureBuildTypes?: ReadonlyMap<string, MegastructureBuildType>,
 ): SystemMegastructure | undefined {
     const children = pending.node.children;
     if (!children) return undefined;
@@ -842,13 +858,32 @@ function resolveMegastructure(
     const orbitDistance = parseValueOrRange(children, 'orbit_distance', 0, variables);
     const orbitAngle = parseValueOrRange(children, 'orbit_angle', 0, variables);
     const randomPos = strProp(children, 'random_pos') === 'yes';
+    const buildType: MegastructureBuildType = megastructureBuildTypes?.get(type) ?? 'around_planet';
 
-    const dist = resolveValue(orbitDistance, 0);
-    const angleDeg = resolveOrbitAngle(orbitAngle, pending.node.line);
+    let dist = resolveValue(orbitDistance, 0);
+    let angleDeg = resolveOrbitAngle(orbitAngle, pending.node.line);
+
+    // 对齐 CSpawnMegaStructureEffect::ExecuteActual：random_pos = yes 时按 build_type 决定距离分布
+    if (randomPos) {
+        const uDist = seededFraction(pending.node.line * 37 + 11);
+        const uAngle = seededFraction(pending.node.line * 53 + 29);
+        if (buildType === 'inside_gravity_well') {
+            // MEGASTRUCTURE_SYSTEM_CENTER_RADIUS = 0.25
+            dist = innerRadius * (0.25 + uDist * 0.75);
+        } else if (buildType === 'outside_gravity_well') {
+            dist = innerRadius + uDist * Math.max(0, outerRadius - innerRadius);
+        } else {
+            dist = (uDist + 0.5) * dist;
+        }
+        angleDeg = uAngle * angleDeg;
+    }
 
     let resolvedX = 0;
     let resolvedY = 0;
     let positionSource = 'system_center';
+    let hostBodyLine: number | undefined;
+    let centerX = starCoord.x;
+    let centerY = starCoord.y;
 
     const coordsHit = lookupTargetCoord(coordsFromRef, targetMap, starCoord);
     const planetHit = lookupTargetCoord(planetRef, targetMap, starCoord);
@@ -857,17 +892,30 @@ function resolveMegastructure(
     if (coordsHit) {
         resolvedX = coordsHit.coord.x;
         resolvedY = coordsHit.coord.y;
+        hostBodyLine = coordsHit.coord.body?.line;
+        centerX = coordsHit.coord.x;
+        centerY = coordsHit.coord.y;
         positionSource = `coords_from: ${coordsHit.source}`;
     } else if (planetHit) {
         const offset = orbitalOffsetToWorld(dist, angleDeg);
         resolvedX = planetHit.coord.x + offset.x;
         resolvedY = planetHit.coord.y + offset.y;
-        positionSource = dist !== 0 ? `${planetHit.source} + r=${dist}` : planetHit.source;
+        hostBodyLine = planetHit.coord.body?.line;
+        centerX = planetHit.coord.x;
+        centerY = planetHit.coord.y;
+        positionSource = randomPos
+            ? `${planetHit.source} (random_pos r≈${dist.toFixed(1)})`
+            : dist !== 0 ? `${planetHit.source} + r=${dist}` : planetHit.source;
     } else if (selfCoord && !planetRef && !coordsFromRef) {
         const offset = orbitalOffsetToWorld(dist, angleDeg);
         resolvedX = selfCoord.x + offset.x;
         resolvedY = selfCoord.y + offset.y;
-        positionSource = dist !== 0 ? `planet_scope + r=${dist}` : 'planet_scope';
+        hostBodyLine = selfCoord.body?.line;
+        centerX = selfCoord.x;
+        centerY = selfCoord.y;
+        positionSource = randomPos
+            ? `planet_scope (random_pos r≈${dist.toFixed(1)})`
+            : dist !== 0 ? `planet_scope + r=${dist}` : 'planet_scope';
     } else {
         const offset = orbitalOffsetToWorld(dist, angleDeg);
         resolvedX = offset.x;
@@ -876,7 +924,9 @@ function resolveMegastructure(
             ? `unresolved(${coordsFromRef})`
             : planetRef
                 ? `unresolved(${planetRef})`
-                : dist !== 0 ? `origin + r=${dist}` : 'origin';
+                : randomPos
+                    ? `origin (random_pos ${buildType} r≈${dist.toFixed(1)})`
+                    : dist !== 0 ? `origin + r=${dist}` : 'origin';
     }
 
     return {
@@ -888,6 +938,10 @@ function resolveMegastructure(
         orbitDistance,
         orbitAngle,
         randomPos,
+        buildType,
+        hostBodyLine,
+        centerX,
+        centerY,
         line: pending.node.line,
         endLine: pending.node.endLine ?? pending.node.line,
         resolvedX,
@@ -936,14 +990,21 @@ function resolveAmbientObject(
     const instances: AmbientInstanceTransform[] = [];
     let positionSource = 'system_random';
 
+    let locationBodyLine: number | undefined;
+    const hasFaceTarget = Boolean(faceHit);
+
     if (!isSystemScatter && (locHit || selfCoord)) {
         const base = locHit?.coord ?? selfCoord!;
+        locationBodyLine = base.body?.line;
         // 对齐 CCreateAmbientObjectEffect::ExecuteActual：若绑定到行星则默认 CalcOrbitalCoordinate(7, 0)
-        const baseOffset = base.body ? orbitalOffsetToWorld(7, 0) : { x: 0, y: 0 };
+        // 若启用 use_3d_location 且指向有效天体，则在 3D 渲染阶段直接使用该天体三维坐标
+        const baseOffset = base.body && !use3dLocation ? orbitalOffsetToWorld(7, 0) : { x: 0, y: 0 };
         const bx = base.x + baseOffset.x;
         const by = base.y + baseOffset.y;
+        // 对齐 CCreateAmbientObjectEffect::ExecuteActual：
+        // Atan2(dy, dx) 后减 0x265ac (≈ π/2 = 90°)，再与 (-sin, cos) 组合即正指向目标方向
         const faceAngleDeg = faceHit
-            ? (Math.atan2(faceHit.coord.y - by, faceHit.coord.x - bx) * 180) / Math.PI
+            ? (Math.atan2(faceHit.coord.y - by, faceHit.coord.x - bx) * 180) / Math.PI - 90
             : 0;
         const finalAngleDeg = faceAngleDeg + offsetAngleDeg;
         const finalRad = (finalAngleDeg * Math.PI) / 180;
@@ -991,6 +1052,8 @@ function resolveAmbientObject(
         use3dLocation,
         entityFaceObjectRef,
         baseAngleTowardsRef,
+        locationBodyLine,
+        hasFaceTarget,
         repeatCount,
         line: pending.node.line,
         endLine: pending.node.endLine ?? pending.node.line,
@@ -1012,6 +1075,7 @@ function buildSolarSystem(
     endLine: number,
     variables: Map<string, number>,
     ringWorlds?: Set<string>,
+    megastructureBuildTypes?: ReadonlyMap<string, MegastructureBuildType>,
 ): SolarSystem {
     const displayName = strProp(nodes, 'name');
     const starClass = strProp(nodes, 'class') ?? '';
@@ -1133,7 +1197,7 @@ function buildSolarSystem(
     const starCoord: BodyCoord = (starBody && bodyCoords.get(starBody)) || { x: 0, y: 0, body: starBody };
     const megastructures: SystemMegastructure[] = [];
     for (const pm of pendingMegas) {
-        const resolved = resolveMegastructure(pm, variables, targetMap, bodyCoords, starCoord);
+        const resolved = resolveMegastructure(pm, variables, targetMap, bodyCoords, starCoord, innerRadius, outerRadius, megastructureBuildTypes);
         if (resolved) megastructures.push(resolved);
     }
     const ambientObjects: SystemAmbientObject[] = [];
@@ -1266,12 +1330,10 @@ function groupRingWorlds(bodies: CelestialBody[], bodyChangeOrbitMap: { line: nu
          
         const orbitRadius = bodies[i]!.resolvedOrbitRadius;
 
-        // Collect consecutive ring segments at same orbit radius
+        // Collect consecutive ring segments at same orbit radius (容差 1e-4 避免浮点累加拆组)
         while (i < bodies.length
-             
             && isRingWorldClass(bodies[i]!.planetClass, ringWorlds)
-             
-            && bodies[i]!.resolvedOrbitRadius === orbitRadius) {
+            && Math.abs(bodies[i]!.resolvedOrbitRadius - orbitRadius) < 1e-4) {
             i++;
         }
 
@@ -1281,35 +1343,42 @@ function groupRingWorlds(bodies: CelestialBody[], bodyChangeOrbitMap: { line: nu
         // Need at least 2 segments to form a ring group
         if (groupSize < 2) continue;
 
-        // Build ring segments with angular positions
-        const segments: RingSegment[] = [];
-         
-        let runningAngle = bodies[groupStart]!.resolvedOrbitAngle;
+        // 判断该组是否包含负角度（如堕落帝国首段 orbit_angle = -30）或跨缺口大角度（如远星事件 orbit_angle = 130）：
+        // 若存在，按真实环段标准跨度 30° 以每段累计角度为中心排布，避免弧带塌陷或相互重叠；
+        // 标准正步进环段则保持 [running - segAngle, running] 区间语义兼容既有测试与编辑器操作。
+        const segAngles: number[] = [];
+        let hasIrregularAngle = false;
         for (let j = groupStart; j < groupEnd; j++) {
-             
             const body = bodies[j]!;
             const segAngle = resolveOrbitAngle(body.orbitAngle, body.line);
+            segAngles.push(segAngle);
+            if (segAngle <= 0 || segAngle > 60) hasIrregularAngle = true;
+        }
+
+        // Build ring segments with angular positions
+        const segments: RingSegment[] = [];
+        let runningAngle = bodies[groupStart]!.resolvedOrbitAngle;
+        let totalAngle = 0;
+        for (let j = groupStart; j < groupEnd; j++) {
+            const body = bodies[j]!;
+            const segAngle = segAngles[j - groupStart]!;
             if (j > groupStart) {
                 runningAngle += segAngle;
             }
-            const startAngle = runningAngle - segAngle;
+            const startAngle = hasIrregularAngle ? runningAngle - 15 : runningAngle - segAngle;
+            const endAngle = hasIrregularAngle ? runningAngle + 15 : runningAngle;
+            totalAngle += endAngle - startAngle;
             segments.push({
                 line: body.line,
                 endLine: body.endLine,
                 planetClass: body.planetClass,
                 name: body.name,
                 startAngle,
-                endAngle: runningAngle,
+                endAngle,
                 color: getRingColor(body.planetClass),
             });
             body.isRingSegment = true;
         }
-
-        // Total arc covered
-         
-        const totalAngle = runningAngle
-            - (bodies[groupStart]!.resolvedOrbitAngle
-                - resolveOrbitAngle(bodies[groupStart]!.orbitAngle, bodies[groupStart]!.line));
 
         // Get the change_orbit line that precedes this ring group
         const changeOrbitInfo = bodyChangeOrbitMap[groupStart];
@@ -1344,7 +1413,11 @@ function groupRingWorlds(bodies: CelestialBody[], bodyChangeOrbitMap: { line: nu
 
 // ─── Public API ─────────────────────────────────────────────────────────────
 
-export function parseSolarSystemFile(content: string, ringWorlds?: Set<string>): SolarSystem[] {
+export function parseSolarSystemFile(
+    content: string,
+    ringWorlds?: Set<string>,
+    megastructureBuildTypes?: ReadonlyMap<string, MegastructureBuildType>,
+): SolarSystem[] {
     const tokens = tokenize(content);
     const parser = new PdxTokenParser(tokens, undefined, { preservePercent: false, logErrors: false });
     const rootNodes = parser.parse();
@@ -1381,7 +1454,7 @@ export function parseSolarSystemFile(content: string, ringWorlds?: Set<string>):
             const hasClass = node.children.some(c => c.key === 'class');
             const hasPlanet = node.children.some(c => c.key === 'planet');
             if (hasClass || hasPlanet) {
-                systems.push(buildSolarSystem(node.key, node.children, node.line, node.endLine ?? node.line, variables, ringWorlds));
+                systems.push(buildSolarSystem(node.key, node.children, node.line, node.endLine ?? node.line, variables, ringWorlds, megastructureBuildTypes));
             }
         }
     }
