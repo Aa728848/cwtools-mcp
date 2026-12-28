@@ -11,7 +11,7 @@ import {
 import { detectWorkspaceProject, type SharedToolResult, type WorkspaceProjectDetection } from 'cwtools-shared';
 import type { CwtoolsMcpConfig } from '../config';
 import { detectExtensionBridgeManifestPath } from 'cwtools-node';
-import { listResources, listSkillResources, SKILL_RESOURCE_INSTRUCTIONS, tryReadSkillResource } from './resources';
+import { buildSkillResourceInstructions, listResources, listSkillResources, tryReadSkillResource } from './resources';
 import { listRegisteredTools } from './toolRegistrar';
 import { toMcpCallToolResult } from './toolHandlers';
 
@@ -158,7 +158,7 @@ export function createBridgeProxyMcpServer(config: CwtoolsMcpConfig): Server {
         'bridge_unavailable, open the project in the compatible host where the extension',
         'is installed and active, or rerun with --standalone to use the standalone LSP host.',
         '',
-        SKILL_RESOURCE_INSTRUCTIONS,
+        buildSkillResourceInstructions(config.workspaceRoot),
       ].join('\n'),
     },
   );

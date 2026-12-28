@@ -7,7 +7,12 @@ import {
   createUnavailableLspHost,
   type HostServices,
 } from 'cwtools-shared';
-import { listResources, readResource } from '../mcp/resources';
+import {
+  buildSkillResourceInstructions,
+  listResources,
+  readResource,
+  SKILL_RESOURCE_INSTRUCTIONS,
+} from '../mcp/resources';
 
 describe('MCP resources contract', () => {
   it('lists project and knowledge resources', () => {
@@ -88,6 +93,53 @@ describe('MCP resources contract', () => {
     } finally {
       fs.rmSync(skillFile, { force: true });
       for (const dir of [skillDir, path.dirname(skillDir), path.join(root, '.agents')]) {
+        try { fs.rmdirSync(dir); } catch { /* parent removed first on some paths */ }
+      }
+      fs.rmdirSync(root);
+    }
+  });
+
+  it('includes bundled skill scenario list in default instructions', () => {
+    expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('cwtools://skills/catalog');
+    expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-expression-patterns:');
+    expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-inline-script-templating:');
+    expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-parameter-patterns:');
+  });
+
+  it('includes project overrides and custom skills in workspace instructions', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cwtools-mcp-instructions-'));
+    const overrideDir = path.join(root, '.agents', 'skills', 'stellaris-parameter-patterns');
+    const customDir = path.join(root, '.cwtools', 'skills', 'custom-mod-skill');
+    const overrideFile = path.join(overrideDir, 'SKILL.md');
+    const customFile = path.join(customDir, 'SKILL.md');
+    try {
+      fs.mkdirSync(overrideDir, { recursive: true });
+      fs.mkdirSync(customDir, { recursive: true });
+      fs.writeFileSync(
+        overrideFile,
+        '---\nname: stellaris-parameter-patterns\ndescription: >-\n  override\n  description\n---\n\n# Override\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        customFile,
+        '---\nname: custom-mod-skill\ndescription: custom scenario guide\n---\n\n# Custom\n',
+        'utf8',
+      );
+      const instructions = buildSkillResourceInstructions(root);
+      expect(instructions).to.include('- cwtools://skills/stellaris-parameter-patterns: override description');
+      expect(instructions).to.include('- cwtools://skills/custom-mod-skill: custom scenario guide');
+      expect(instructions).to.include('- cwtools://skills/stellaris-expression-patterns:');
+    } finally {
+      fs.rmSync(overrideFile, { force: true });
+      fs.rmSync(customFile, { force: true });
+      for (const dir of [
+        overrideDir,
+        path.dirname(overrideDir),
+        path.join(root, '.agents'),
+        customDir,
+        path.dirname(customDir),
+        path.join(root, '.cwtools'),
+      ]) {
         try { fs.rmdirSync(dir); } catch { /* parent removed first on some paths */ }
       }
       fs.rmdirSync(root);

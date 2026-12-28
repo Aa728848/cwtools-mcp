@@ -11,12 +11,34 @@ import * as path from 'path';
 import { BUNDLED_SKILLS } from '../generated/bundledSkills';
 
 const SKILL_RESOURCE_PREFIX = 'cwtools://skills/';
-export const SKILL_RESOURCE_INSTRUCTIONS = [
+const SKILL_INSTRUCTION_DESC_MAX_LEN = 500;
+const SKILL_RESOURCE_HEADER = [
   'Stellaris domain playbooks are built into this MCP server and do not depend on the workspace.',
-  'Read cwtools://skills/catalog for their names and descriptions. Read only the relevant',
-  'cwtools://skills/<name> body when that domain task arises. Relative links between skill',
-  'documents refer to sibling cwtools://skills/<name> resources.',
+  'Read only the relevant cwtools://skills/<name> body on demand when a matching task arises',
+  '(read cwtools://skills/catalog for the full catalog; relative links between skill documents',
+  'refer to sibling cwtools://skills/<name> resources):',
 ].join('\n');
+
+function formatSkillInstructionDescription(description: string): string {
+  const normalized = description.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= SKILL_INSTRUCTION_DESC_MAX_LEN) return normalized;
+  return `${normalized.slice(0, SKILL_INSTRUCTION_DESC_MAX_LEN - 3).trimEnd()}...`;
+}
+
+// Build MCP `instructions` with a scenario list from bundled, project, and user skills
+// so clients that inject server instructions can pick the matching skill without fetching the catalog first.
+export function buildSkillResourceInstructions(workspaceRoot?: string): string {
+  const skills = discoverSkills(workspaceRoot);
+  if (skills.length === 0) return SKILL_RESOURCE_HEADER;
+  const lines = skills.map(skill => {
+    const uri = `${SKILL_RESOURCE_PREFIX}${encodeURIComponent(skill.name)}`;
+    const desc = formatSkillInstructionDescription(skill.description || `Paradox modding skill ${skill.name}`);
+    return `- ${uri}: ${desc}`;
+  });
+  return `${SKILL_RESOURCE_HEADER}\n${lines.join('\n')}`;
+}
+
+export const SKILL_RESOURCE_INSTRUCTIONS = buildSkillResourceInstructions();
 export const RESOURCE_URIS = [
   'cwtools://knowledge/game',
   'cwtools://knowledge/diagnostic-routing',

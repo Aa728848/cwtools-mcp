@@ -8,7 +8,7 @@ import {
 import type { HostServices, SharedToolDispatcher } from 'cwtools-shared';
 import { listRegisteredTools } from './mcp/toolRegistrar';
 import { createToolCallHandler, toMcpCallToolResult } from './mcp/toolHandlers';
-import { listResources, readResource, SKILL_RESOURCE_INSTRUCTIONS } from './mcp/resources';
+import { buildSkillResourceInstructions, listResources, readResource } from './mcp/resources';
 
 // Server-level guidance surfaced to the model at connect time (MCP `instructions`).
 // Tells a Paradox coding agent to ground every claim in these tools.
@@ -51,7 +51,7 @@ function serverInstructions(host: HostServices): string {
   } else {
     instructions = FULL_SERVER_INSTRUCTIONS;
   }
-  return `${instructions}\n\n${SKILL_RESOURCE_INSTRUCTIONS}`;
+  return `${instructions}\n\n${buildSkillResourceInstructions(host.workspaceRoot)}`;
 }
 
 export function listServerTools(host: HostServices) {
