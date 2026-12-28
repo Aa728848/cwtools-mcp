@@ -1,6 +1,6 @@
 {
   "name": "cwtools-mcp",
-  "version": "0.6.6",
+  "version": "0.6.7",
   "description": "MCP server exposing CWTools semantic tools and default-on whitelisted domain writes",
   "license": "MIT",
   "repository": {
@@ -36,8 +36,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "cwtools-node": "0.4.5",
-    "cwtools-shared": "0.9.1"
+    "cwtools-node": "0.4.6",
+    "cwtools-shared": "0.9.2"
   },
   "devDependencies": {
     "esbuild": "^0.28.1"
