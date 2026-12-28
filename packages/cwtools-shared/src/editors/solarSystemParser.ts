@@ -12,10 +12,87 @@ export type ValueOrRange =
     | { type: 'range'; min: number; max: number }
     | { type: 'random' };
 
+// ─── 4.6 引擎常量（源自 common/defines/00_defines.txt） ─────────────────────
+
+export const SYSTEM_MIN_INNER_RADIUS = 150;
+export const SYSTEM_INNER_RADIUS_OFFSET = 30;
+export const SYSTEM_OUTER_RADIUS_OFFSET = 100;
+export const CELESTIAL_WARNING_COORDINATE_VALUE = 600;
+const MAX_REPEAT_INSTANCES = 64;
+
+/**
+ * 4.6 引擎统一轨道极坐标公式（FUN_01cfd040 与 CSpawnMegaStructureEffect::ExecuteActual）：
+ * x = baseX - cos(angleRad) * radius, y = baseY - sin(angleRad) * radius
+ */
+export function orbitalOffsetToWorld(radius: number, angleDeg: number): { x: number; y: number } {
+    const rad = (angleDeg * Math.PI) / 180;
+    return {
+        x: -Math.cos(rad) * radius,
+        y: -Math.sin(rad) * radius,
+    };
+}
+
 export interface AsteroidBelt {
     beltType: string;       // rocky_asteroid_belt, icy_asteroid_belt
     radius: number;
     line: number;
+    /** true 表示来自 init_effect 中的 add_asteroid_belt */
+    fromEffect?: boolean;
+}
+
+export interface BodyInstanceCoord {
+    orbitRadius: number;
+    orbitAngle: number;
+}
+
+export interface SystemMegastructure {
+    type: string;
+    name?: string;
+    planetRef?: string;
+    coordsFromRef?: string;
+    graphicalCulture?: string;
+    orbitDistance: ValueOrRange;
+    orbitAngle: ValueOrRange;
+    randomPos: boolean;
+    line: number;
+    endLine: number;
+    /** 解析后的星系空间坐标（2D 平面 X/Y，单位与轨道半径一致） */
+    resolvedX: number;
+    resolvedY: number;
+    resolvedAngleDeg: number;
+    /** 定位来源说明，便于检视器展示 */
+    positionSource: string;
+}
+
+export interface AmbientInstanceTransform {
+    x: number;
+    y: number;
+    z: number;
+    angleDeg: number;
+}
+
+export interface SystemAmbientObject {
+    type: string;
+    locationRef?: string;
+    entityOffset?: ValueOrRange;
+    entityOffsetAngle?: ValueOrRange;
+    entityOffsetHeight?: ValueOrRange;
+    scale?: number;
+    scriptedScale?: string;
+    entityScaleToSize?: boolean;
+    use3dLocation?: boolean;
+    entityFaceObjectRef?: string;
+    baseAngleTowardsRef?: string;
+    repeatCount: number;
+    line: number;
+    endLine: number;
+    resolvedX: number;
+    resolvedY: number;
+    resolvedZ: number;
+    resolvedAngleDeg: number;
+    /** 展开后的全部实例坐标（含 repeatCount > 1 或 solar_system 散点，最多 MAX_REPEAT_INSTANCES 个） */
+    instances: AmbientInstanceTransform[];
+    positionSource: string;
 }
 
 export interface RingSegment {
@@ -42,6 +119,8 @@ export interface CelestialBody {
     bodyType: 'star' | 'planet' | 'moon';
     name?: string;
     planetClass: string;
+    /** 直接在 planet/moon 块或 init_effect set_planet_entity 中指定的实体覆盖 */
+    entity?: string;
     orbitDistance: ValueOrRange;
     orbitAngle: ValueOrRange;
     size: ValueOrRange;
@@ -52,7 +131,11 @@ export interface CelestialBody {
     moons: CelestialBody[];
     /** Nested planets (for binary/trinary star sub-systems) */
     subPlanets: CelestialBody[];
+    /** Nested sub-planet change_orbit cumulative offsets */
+    subPlanetChangeOrbitOffsets?: number[];
     flags: string[];
+    /** 该天体 init_effect 内保存的 event_target / global_event_target 名称 */
+    savedEventTargets?: string[];
     line: number;
     endLine: number;
     changeOrbit: number;
@@ -65,6 +148,8 @@ export interface CelestialBody {
     resolvedOrbitAngle: number;    // cumulative degrees within the sibling level
     resolvedSize: number;
     resolvedCount: number;
+    /** count > 1 时除主身外的其余实例轨道与角度 */
+    extraInstances?: BodyInstanceCoord[];
     // Ring world grouping
     isRingSegment?: boolean;       // true for all ring segments
     ringGroup?: RingGroup;         // set on the FIRST segment of a ring group
@@ -76,10 +161,21 @@ export interface SolarSystem {
     key: string;                // top-level block identifier
     displayName?: string;       // name = "..." value
     starClass: string;          // class = sc_g, etc.
+    entity?: string;            // optional system-level entity override
     flags: string[];
     usage?: string;
+    maxInstances?: number;
+    spawnOdds?: number;
+    preventAnomalies?: boolean;
+    scaledSpawnChance?: number;
+    /** 按 4.6 CalculateRadius 计算的星系内半径 / 外半径 / 警告线 */
+    innerRadius: number;
+    outerRadius: number;
+    warningRadius: number;
     asteroidBelts: AsteroidBelt[];
     bodies: CelestialBody[];    // all top-level bodies (star + planets)
+    megastructures: SystemMegastructure[];
+    ambientObjects: SystemAmbientObject[];
     line: number;
     endLine: number;
 }
@@ -90,9 +186,37 @@ import { TokenType, Token, tokenize } from './pdxTokenizer';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-function numProp(nodes: PdxNode[], key: string): number | undefined {
-    const n = nodes.find(n => n.key === key && typeof n.value === 'number');
-    return n?.value as number | undefined;
+/** 解析文件级 `@variable = <number>` 数值常量（仅收纯数值，忽略表达式） */
+function extractScriptedVariables(nodes: PdxNode[]): Map<string, number> {
+    const vars = new Map<string, number>();
+    for (const n of nodes) {
+        if (!n.key.startsWith('@') || n.children || n.value === undefined) continue;
+        const num = typeof n.value === 'number' ? n.value : parseFloat(String(n.value));
+        if (Number.isFinite(num)) vars.set(n.key, num);
+    }
+    return vars;
+}
+
+/** 解析数值字面量或 `@variable` 引用 */
+function resolveNumberToken(raw: unknown, variables: Map<string, number>): number | undefined {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (trimmed.startsWith('@')) {
+            const v = variables.get(trimmed);
+            return v !== undefined && Number.isFinite(v) ? v : undefined;
+        }
+        const parsed = parseFloat(trimmed);
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return undefined;
+}
+
+function numProp(nodes: PdxNode[], key: string, variables?: Map<string, number>): number | undefined {
+    const n = nodes.find(n => n.key === key && !n.children && n.value !== undefined);
+    if (!n) return undefined;
+    if (variables) return resolveNumberToken(n.value, variables);
+    return typeof n.value === 'number' ? n.value : undefined;
 }
 
 function strProp(nodes: PdxNode[], key: string): string | undefined {
@@ -101,19 +225,24 @@ function strProp(nodes: PdxNode[], key: string): string | undefined {
 }
 
 /**
- * Parse a value that could be: a number, { min = X max = Y }, or "random"
+ * Parse a value that could be: a number, @variable, { min = X max = Y }, or "random"
  */
-function parseValueOrRange(nodes: PdxNode[], key: string, defaultValue = 0): ValueOrRange {
+function parseValueOrRange(
+    nodes: PdxNode[],
+    key: string,
+    defaultValue = 0,
+    variables: Map<string, number> = new Map(),
+): ValueOrRange {
     // Check for block form: key = { min = X max = Y }
     const blockNode = nodes.find(n => n.key === key && n.children);
     if (blockNode?.children) {
-        const min = numProp(blockNode.children, 'min');
-        const max = numProp(blockNode.children, 'max');
+        const min = numProp(blockNode.children, 'min', variables);
+        const max = numProp(blockNode.children, 'max', variables);
         if (min !== undefined && max !== undefined) {
             return { type: 'range', min, max };
         }
         // fallback: if single value in block
-        const val = numProp(blockNode.children, 'value');
+        const val = numProp(blockNode.children, 'value', variables);
         if (val !== undefined) return { type: 'fixed', value: val };
     }
 
@@ -121,13 +250,22 @@ function parseValueOrRange(nodes: PdxNode[], key: string, defaultValue = 0): Val
     const scalarNode = nodes.find(n => n.key === key && n.value !== undefined && !n.children);
     if (scalarNode) {
         if (scalarNode.value === 'random') return { type: 'random' };
-        if (typeof scalarNode.value === 'number') return { type: 'fixed', value: scalarNode.value };
-        // Try parse string as number
-        const parsed = parseFloat(String(scalarNode.value));
-        if (!isNaN(parsed)) return { type: 'fixed', value: parsed };
+        const resolved = resolveNumberToken(scalarNode.value, variables);
+        if (resolved !== undefined) return { type: 'fixed', value: resolved };
     }
 
     return { type: 'fixed', value: defaultValue };
+}
+
+/** 解析可选的 ValueOrRange（字段缺失时返回 undefined） */
+function parseOptionalValueOrRange(
+    nodes: PdxNode[],
+    key: string,
+    variables: Map<string, number>,
+): ValueOrRange | undefined {
+    const exists = nodes.some(n => n.key === key);
+    if (!exists) return undefined;
+    return parseValueOrRange(nodes, key, 0, variables);
 }
 
 /** Resolve a ValueOrRange to a stable preview value. Ranges use their midpoint. */
@@ -142,6 +280,12 @@ function resolveValue(v: ValueOrRange, randomFallback = 0): number {
 /** Keep random orbit distances visible while preserving sibling-relative accumulation. */
 function resolveOrbitDistance(v: ValueOrRange): number {
     return resolveValue(v, 10);
+}
+
+/** Deterministic PRNG fraction in [0, 1) */
+function seededFraction(seed: number): number {
+    const x = Math.sin(seed * 9999.137 + 17.31) * 10000;
+    return Math.abs(x - Math.floor(x));
 }
 
 /** Resolve orbit_angle=random to a deterministic angle while ranges use their midpoint. */
@@ -161,6 +305,20 @@ function resolveCount(v: ValueOrRange): number {
     }
 }
 
+/** 解析 change_orbit 节点的有效偏移值（支持数字、@variable、{ min max }、random） */
+function resolveChangeOrbitNode(node: PdxNode, variables: Map<string, number>): number {
+    if (node.children) {
+        const min = numProp(node.children, 'min', variables);
+        const max = numProp(node.children, 'max', variables);
+        if (min !== undefined && max !== undefined) return (min + max) / 2;
+        const val = numProp(node.children, 'value', variables);
+        if (val !== undefined) return val;
+        return 0;
+    }
+    if (node.value === 'random') return 10;
+    return resolveNumberToken(node.value, variables) ?? 0;
+}
+
 /** Convert an absolute rendered angle back to Stellaris' sibling-relative orbit_angle value. */
 function toRelativeOrbitAngle(resolvedAngle: number, previousSiblingResolvedAngle = 0): number {
     const delta = resolvedAngle - previousSiblingResolvedAngle;
@@ -176,22 +334,31 @@ function parseFlags(nodes: PdxNode[]): string[] {
 
 // ─── Build Celestial Bodies ─────────────────────────────────────────────────
 
+interface RawBodyInitEffects {
+    body: CelestialBody;
+    initEffectNodes: PdxNode[];
+}
+
 function buildBody(
     bodyType: 'star' | 'planet' | 'moon',
     nodes: PdxNode[],
     line: number,
     endLine: number,
+    variables: Map<string, number>,
+    effectCollector: RawBodyInitEffects[],
 ): CelestialBody {
     const name = strProp(nodes, 'name');
     const planetClass = strProp(nodes, 'class') ?? '';
-    const orbitDistance = parseValueOrRange(nodes, 'orbit_distance');
-    const orbitAngle = parseValueOrRange(nodes, 'orbit_angle');
-    const size = parseValueOrRange(nodes, 'size', 15);
-    const count = parseValueOrRange(nodes, 'count');
+    const entity = strProp(nodes, 'entity');
+    const orbitDistance = parseValueOrRange(nodes, 'orbit_distance', 0, variables);
+    const orbitAngle = parseValueOrRange(nodes, 'orbit_angle', 0, variables);
+    const size = parseValueOrRange(nodes, 'size', 15, variables);
+    const count = parseValueOrRange(nodes, 'count', 0, variables);
     const hasRing = strProp(nodes, 'has_ring') === 'yes';
     const homePlanet = strProp(nodes, 'home_planet') === 'yes';
     const startingPlanet = strProp(nodes, 'starting_planet') === 'yes';
-    const changeOrbit = numProp(nodes, 'change_orbit') ?? 0;
+    const firstChangeOrbitNode = nodes.find(n => n.key === 'change_orbit');
+    const changeOrbit = firstChangeOrbitNode ? resolveChangeOrbitNode(firstChangeOrbitNode, variables) : 0;
     const flags = parseFlags(nodes);
 
     // Parse moons and sub-planets with inter-body change_orbit tracking
@@ -200,25 +367,34 @@ function buildBody(
     const subPlanets: CelestialBody[] = [];
     const moonChangeOrbitOffsets: number[] = [];
     const moonChangeOrbitLines: number[] = [];
-    let interBodyChangeOrbit = 0;
+    const subPlanetChangeOrbitOffsets: number[] = [];
+    const initEffectNodes: PdxNode[] = [];
+    let interMoonChangeOrbit = 0;
+    let interSubChangeOrbit = 0;
     let lastChangeOrbitLine = -1;
     for (const n of nodes) {
         if (n.key === 'change_orbit') {
-            interBodyChangeOrbit += Number(n.value) || 0;
+            const delta = resolveChangeOrbitNode(n, variables);
+            interMoonChangeOrbit += delta;
+            interSubChangeOrbit += delta;
             lastChangeOrbitLine = n.line;
         } else if (n.key === 'moon' && n.children) {
-            moons.push(buildBody('moon', n.children, n.line, n.endLine ?? n.line));
-            moonChangeOrbitOffsets.push(interBodyChangeOrbit);
+            moons.push(buildBody('moon', n.children, n.line, n.endLine ?? n.line, variables, effectCollector));
+            moonChangeOrbitOffsets.push(interMoonChangeOrbit);
             moonChangeOrbitLines.push(lastChangeOrbitLine);
         } else if (n.key === 'planet' && n.children) {
-            subPlanets.push(buildBody('planet', n.children, n.line, n.endLine ?? n.line));
+            subPlanets.push(buildBody('planet', n.children, n.line, n.endLine ?? n.line, variables, effectCollector));
+            subPlanetChangeOrbitOffsets.push(interSubChangeOrbit);
+        } else if (n.key === 'init_effect' && n.children) {
+            initEffectNodes.push(...n.children);
         }
     }
 
-    return {
+    const body: CelestialBody = {
         bodyType,
         name,
         planetClass,
+        entity,
         orbitDistance,
         orbitAngle,
         size,
@@ -228,6 +404,7 @@ function buildBody(
         startingPlanet,
         moons,
         subPlanets,
+        subPlanetChangeOrbitOffsets: subPlanetChangeOrbitOffsets.length > 0 ? subPlanetChangeOrbitOffsets : undefined,
         flags,
         line,
         endLine,
@@ -239,9 +416,48 @@ function buildBody(
         resolvedSize: 0,
         resolvedCount: 1,
     };
+    if (initEffectNodes.length > 0) {
+        effectCollector.push({ body, initEffectNodes });
+    }
+    return body;
 }
 
-// ─── Recursive Moon Resolution ─────────────────────────────────────────────
+// ─── Recursive Moon / Sub-Planet Resolution ────────────────────────────────
+
+/**
+ * 推进单个天体（含 `count > 1` 的逐实例累加，对齐 4.6 FUN_01859610）。
+ * 返回更新后的 `(cumulativeOrbit, cumulativeAngle)`。
+ */
+function resolveBodySequenceItem(
+    body: CelestialBody,
+    cumulativeOrbit: number,
+    cumulativeAngle: number,
+): { cumulativeOrbit: number; cumulativeAngle: number } {
+    const dist = resolveOrbitDistance(body.orbitDistance);
+    const firstAngle = resolveOrbitAngle(body.orbitAngle, body.line);
+    const count = resolveCount(body.count);
+
+    let orb = cumulativeOrbit + dist;
+    let ang = cumulativeAngle + firstAngle;
+    body.resolvedOrbitRadius = orb;
+    body.resolvedOrbitAngle = ang;
+    body.resolvedSize = resolveValue(body.size, 15);
+    body.resolvedCount = count;
+
+    if (count > 1) {
+        const extras: BodyInstanceCoord[] = [];
+        for (let idx = 1; idx < count; idx++) {
+            const instDist = resolveOrbitDistance(body.orbitDistance);
+            const instAngle = resolveOrbitAngle(body.orbitAngle, body.line + idx * 17);
+            orb += instDist;
+            ang += instAngle;
+            extras.push({ orbitRadius: orb, orbitAngle: ang });
+        }
+        body.extraInstances = extras;
+    }
+
+    return { cumulativeOrbit: orb, cumulativeAngle: ang };
+}
 
 /**
  * Resolve orbit, angle, size for all moons of a parent body, recursively.
@@ -251,23 +467,39 @@ function resolveMoonsRecursive(parent: CelestialBody): void {
     let moonCumulativeOrbit = 0;
     let moonCumulativeAngle = 0;
     for (let mi = 0; mi < parent.moons.length; mi++) {
-         
         const moon = parent.moons[mi]!;
         // Apply parent-block change_orbit that precedes this moon (delta from cumulative offsets)
         const parentOffset = (parent.moonChangeOrbitOffsets[mi] ?? 0)
             - (mi > 0 ? (parent.moonChangeOrbitOffsets[mi - 1] ?? 0) : 0);
         moonCumulativeOrbit += parentOffset;
-        const moonDist = resolveOrbitDistance(moon.orbitDistance);
-        moonCumulativeAngle += resolveOrbitAngle(moon.orbitAngle, moon.line);
-        moon.resolvedOrbitRadius = moonCumulativeOrbit + moonDist;
-        moon.resolvedOrbitAngle = moonCumulativeAngle;
-        moon.resolvedSize = resolveValue(moon.size, 15);
-        moon.resolvedCount = resolveCount(moon.count);
-        moonCumulativeOrbit = moon.resolvedOrbitRadius;
+        const next = resolveBodySequenceItem(moon, moonCumulativeOrbit, moonCumulativeAngle);
+        moonCumulativeOrbit = next.cumulativeOrbit;
+        moonCumulativeAngle = next.cumulativeAngle;
 
         // Recursively resolve sub-moons
         if (moon.moons.length > 0) {
             resolveMoonsRecursive(moon);
+        }
+    }
+}
+
+/** 递归解析双星/三星子行星（含子行星之间的 change_orbit） */
+function resolveSubPlanetsRecursive(parent: CelestialBody): void {
+    let subCumulativeOrbit = 0;
+    let subCumulativeAngle = 0;
+    for (let si = 0; si < parent.subPlanets.length; si++) {
+        const sub = parent.subPlanets[si]!;
+        const offsets = parent.subPlanetChangeOrbitOffsets;
+        if (offsets) {
+            const parentOffset = (offsets[si] ?? 0) - (si > 0 ? (offsets[si - 1] ?? 0) : 0);
+            subCumulativeOrbit += parentOffset;
+        }
+        const next = resolveBodySequenceItem(sub, subCumulativeOrbit, subCumulativeAngle);
+        subCumulativeOrbit = next.cumulativeOrbit;
+        subCumulativeAngle = next.cumulativeAngle;
+        resolveMoonsRecursive(sub);
+        if (sub.subPlanets.length > 0) {
+            resolveSubPlanetsRecursive(sub);
         }
     }
 }
@@ -304,12 +536,354 @@ function groupRingWorldsRecursive(bodies: CelestialBody[], ringWorlds?: Set<stri
     }
 }
 
+// ─── init_effect 解析（巨构 / 环境物体 / 小行星带 / 目标追踪） ──────────────
+
+interface BodyCoord {
+    x: number;
+    y: number;
+    body?: CelestialBody;
+}
+
+interface PendingMega {
+    node: PdxNode;
+    contextBody?: CelestialBody;
+}
+
+interface PendingAmbient {
+    node: PdxNode;
+    contextBody?: CelestialBody;
+    repeatCount: number;
+}
+
+/** 递归扫描 init_effect 块：收集 event_target、flags、set_planet_entity、add_asteroid_belt、spawn_megastructure、create_ambient_object */
+function scanInitEffectNodes(
+    nodes: PdxNode[],
+    contextBody: CelestialBody | undefined,
+    systemFlags: string[],
+    asteroidBelts: AsteroidBelt[],
+    variables: Map<string, number>,
+    targetMap: Map<string, BodyCoord>,
+    bodyCoords: Map<CelestialBody, BodyCoord>,
+    pendingMegas: PendingMega[],
+    pendingAmbients: PendingAmbient[],
+    repeatMultiplier: number,
+    depth = 0,
+): void {
+    if (depth > 8) return;
+    for (const n of nodes) {
+        if ((n.key === 'save_event_target_as' || n.key === 'save_global_event_target_as') && typeof n.value === 'string') {
+            const name = n.value.trim();
+            if (name && contextBody) {
+                const coord = bodyCoords.get(contextBody);
+                if (coord) targetMap.set(name.toLowerCase(), coord);
+                if (!contextBody.savedEventTargets) contextBody.savedEventTargets = [];
+                if (!contextBody.savedEventTargets.includes(name)) contextBody.savedEventTargets.push(name);
+            }
+        } else if ((n.key === 'set_planet_flag' || n.key === 'set_carrier_flag') && n.value !== undefined && contextBody) {
+            const flag = String(n.value);
+            if (flag && !contextBody.flags.includes(flag)) contextBody.flags.push(flag);
+        } else if (n.key === 'set_star_flag' && n.value !== undefined) {
+            const flag = String(n.value);
+            if (flag && !systemFlags.includes(flag)) systemFlags.push(flag);
+        } else if (n.key === 'set_planet_entity' && n.children && contextBody) {
+            const ent = strProp(n.children, 'entity');
+            if (ent) contextBody.entity = ent;
+        } else if (n.key === 'add_asteroid_belt' && n.children) {
+            const beltType = strProp(n.children, 'type') ?? 'rocky_asteroid_belt';
+            const radius = numProp(n.children, 'radius', variables) ?? 0;
+            asteroidBelts.push({ beltType, radius, line: n.line, fromEffect: true });
+        } else if (n.key === 'spawn_megastructure' && n.children) {
+            pendingMegas.push({ node: n, contextBody });
+        } else if (n.key === 'create_ambient_object' && n.children) {
+            pendingAmbients.push({ node: n, contextBody, repeatCount: Math.min(MAX_REPEAT_INSTANCES, repeatMultiplier) });
+        } else if (n.key === 'while' && n.children) {
+            const rawCount = numProp(n.children, 'count', variables) ?? 1;
+            const nextRepeat = Math.max(1, Math.min(MAX_REPEAT_INSTANCES, Math.round(repeatMultiplier * Math.max(1, rawCount))));
+            scanInitEffectNodes(
+                n.children,
+                contextBody,
+                systemFlags,
+                asteroidBelts,
+                variables,
+                targetMap,
+                bodyCoords,
+                pendingMegas,
+                pendingAmbients,
+                nextRepeat,
+                depth + 1,
+            );
+        } else if ((n.key === 'prev' || n.key === 'solar_system' || n.key === 'system_star' || n.key === 'if' || n.key === 'else' || n.key === 'else_if' || n.key === 'random_list') && n.children) {
+            const nextBody = n.key === 'prev' ? undefined : contextBody;
+            scanInitEffectNodes(
+                n.children,
+                nextBody,
+                systemFlags,
+                asteroidBelts,
+                variables,
+                targetMap,
+                bodyCoords,
+                pendingMegas,
+                pendingAmbients,
+                repeatMultiplier,
+                depth + 1,
+            );
+        }
+    }
+}
+
+function lookupTargetCoord(
+    ref: string | undefined,
+    targetMap: Map<string, BodyCoord>,
+    starCoord: BodyCoord,
+): { coord: BodyCoord; source: string } | undefined {
+    if (!ref) return undefined;
+    const trimmed = ref.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === 'system_star' || lower === 'star') {
+        return { coord: starCoord, source: 'system_star' };
+    }
+    if (lower === 'solar_system' || lower === 'system') {
+        return undefined;
+    }
+    if (lower.startsWith('event_target:')) {
+        const key = lower.slice('event_target:'.length);
+        const found = targetMap.get(key);
+        if (found) return { coord: found, source: trimmed };
+    }
+    const direct = targetMap.get(lower);
+    if (direct) return { coord: direct, source: trimmed };
+    return undefined;
+}
+
+/** 计算所有天体相对于星系中心 (0, 0) 的世界坐标（统一使用 4.6 公式） */
+function computeBodyWorldCoords(
+    bodies: CelestialBody[],
+    parentX: number,
+    parentY: number,
+    out: Map<CelestialBody, BodyCoord>,
+): number {
+    let maxOrbit = 0;
+    for (const body of bodies) {
+        const offset = orbitalOffsetToWorld(body.resolvedOrbitRadius, body.resolvedOrbitAngle);
+        const x = parentX + offset.x;
+        const y = parentY + offset.y;
+        out.set(body, { x, y, body });
+        const distFromCenter = Math.hypot(x, y);
+        if (distFromCenter > maxOrbit) maxOrbit = distFromCenter;
+        if (body.extraInstances) {
+            for (const inst of body.extraInstances) {
+                const eo = orbitalOffsetToWorld(inst.orbitRadius, inst.orbitAngle);
+                const ed = Math.hypot(parentX + eo.x, parentY + eo.y);
+                if (ed > maxOrbit) maxOrbit = ed;
+            }
+        }
+        if (body.moons.length > 0) {
+            maxOrbit = Math.max(maxOrbit, computeBodyWorldCoords(body.moons, x, y, out));
+        }
+        if (body.subPlanets.length > 0) {
+            maxOrbit = Math.max(maxOrbit, computeBodyWorldCoords(body.subPlanets, x, y, out));
+        }
+    }
+    return maxOrbit;
+}
+
+function resolveMegastructure(
+    pending: PendingMega,
+    variables: Map<string, number>,
+    targetMap: Map<string, BodyCoord>,
+    bodyCoords: Map<CelestialBody, BodyCoord>,
+    starCoord: BodyCoord,
+): SystemMegastructure | undefined {
+    const children = pending.node.children;
+    if (!children) return undefined;
+    const type = strProp(children, 'type');
+    if (!type) return undefined;
+    const name = strProp(children, 'name');
+    const planetRef = strProp(children, 'planet');
+    const coordsFromRef = strProp(children, 'coords_from');
+    const graphicalCulture = strProp(children, 'graphical_culture');
+    const orbitDistance = parseValueOrRange(children, 'orbit_distance', 0, variables);
+    const orbitAngle = parseValueOrRange(children, 'orbit_angle', 0, variables);
+    const randomPos = strProp(children, 'random_pos') === 'yes';
+
+    const dist = resolveValue(orbitDistance, 0);
+    const angleDeg = resolveOrbitAngle(orbitAngle, pending.node.line);
+
+    let resolvedX = 0;
+    let resolvedY = 0;
+    let positionSource = 'system_center';
+
+    const coordsHit = lookupTargetCoord(coordsFromRef, targetMap, starCoord);
+    const planetHit = lookupTargetCoord(planetRef, targetMap, starCoord);
+    const selfCoord = pending.contextBody ? bodyCoords.get(pending.contextBody) : undefined;
+
+    if (coordsHit) {
+        resolvedX = coordsHit.coord.x;
+        resolvedY = coordsHit.coord.y;
+        positionSource = `coords_from: ${coordsHit.source}`;
+    } else if (planetHit) {
+        const offset = orbitalOffsetToWorld(dist, angleDeg);
+        resolvedX = planetHit.coord.x + offset.x;
+        resolvedY = planetHit.coord.y + offset.y;
+        positionSource = dist !== 0 ? `${planetHit.source} + r=${dist}` : planetHit.source;
+    } else if (selfCoord && !planetRef && !coordsFromRef) {
+        const offset = orbitalOffsetToWorld(dist, angleDeg);
+        resolvedX = selfCoord.x + offset.x;
+        resolvedY = selfCoord.y + offset.y;
+        positionSource = dist !== 0 ? `planet_scope + r=${dist}` : 'planet_scope';
+    } else {
+        const offset = orbitalOffsetToWorld(dist, angleDeg);
+        resolvedX = offset.x;
+        resolvedY = offset.y;
+        positionSource = coordsFromRef
+            ? `unresolved(${coordsFromRef})`
+            : planetRef
+                ? `unresolved(${planetRef})`
+                : dist !== 0 ? `origin + r=${dist}` : 'origin';
+    }
+
+    return {
+        type,
+        name,
+        planetRef,
+        coordsFromRef,
+        graphicalCulture,
+        orbitDistance,
+        orbitAngle,
+        randomPos,
+        line: pending.node.line,
+        endLine: pending.node.endLine ?? pending.node.line,
+        resolvedX,
+        resolvedY,
+        resolvedAngleDeg: angleDeg,
+        positionSource,
+    };
+}
+
+function resolveAmbientObject(
+    pending: PendingAmbient,
+    variables: Map<string, number>,
+    targetMap: Map<string, BodyCoord>,
+    bodyCoords: Map<CelestialBody, BodyCoord>,
+    starCoord: BodyCoord,
+    innerRadius: number,
+): SystemAmbientObject | undefined {
+    const children = pending.node.children;
+    if (!children) return undefined;
+    const type = strProp(children, 'type');
+    if (!type) return undefined;
+
+    const locationRef = strProp(children, 'location');
+    const entityOffset = parseOptionalValueOrRange(children, 'entity_offset', variables);
+    const entityOffsetAngle = parseOptionalValueOrRange(children, 'entity_offset_angle', variables);
+    const entityOffsetHeight = parseOptionalValueOrRange(children, 'entity_offset_height', variables);
+    const scaleRaw = children.find(n => n.key === 'scale' && !n.children && n.value !== undefined);
+    const scale = scaleRaw ? resolveNumberToken(scaleRaw.value, variables) : undefined;
+    const scriptedScale = strProp(children, 'scripted_scale');
+    const entityScaleToSize = strProp(children, 'entity_scale_to_size') === 'yes';
+    const use3dLocation = strProp(children, 'use_3d_location') === 'yes';
+    const entityFaceObjectRef = strProp(children, 'entity_face_object');
+    const baseAngleTowardsRef = strProp(children, 'base_angle_towards');
+
+    const locLower = (locationRef ?? '').trim().toLowerCase();
+    const isSystemScatter = !locationRef || locLower === 'solar_system' || locLower === 'system';
+    const locHit = lookupTargetCoord(locationRef, targetMap, starCoord);
+    const selfCoord = pending.contextBody ? bodyCoords.get(pending.contextBody) : undefined;
+    const faceHit = lookupTargetCoord(entityFaceObjectRef ?? baseAngleTowardsRef, targetMap, starCoord);
+
+    const repeatCount = Math.max(1, Math.min(MAX_REPEAT_INSTANCES, pending.repeatCount));
+    const offsetDist = entityOffset ? resolveValue(entityOffset, 0) : 0;
+    const offsetAngleDeg = entityOffsetAngle ? resolveOrbitAngle(entityOffsetAngle, pending.node.line + 31) : 0;
+    const offsetHeight = entityOffsetHeight ? resolveValue(entityOffsetHeight, 0) : 0;
+
+    const instances: AmbientInstanceTransform[] = [];
+    let positionSource = 'system_random';
+
+    if (!isSystemScatter && (locHit || selfCoord)) {
+        const base = locHit?.coord ?? selfCoord!;
+        // 对齐 CCreateAmbientObjectEffect::ExecuteActual：若绑定到行星则默认 CalcOrbitalCoordinate(7, 0)
+        const baseOffset = base.body ? orbitalOffsetToWorld(7, 0) : { x: 0, y: 0 };
+        const bx = base.x + baseOffset.x;
+        const by = base.y + baseOffset.y;
+        const faceAngleDeg = faceHit
+            ? (Math.atan2(faceHit.coord.y - by, faceHit.coord.x - bx) * 180) / Math.PI
+            : 0;
+        const finalAngleDeg = faceAngleDeg + offsetAngleDeg;
+        const finalRad = (finalAngleDeg * Math.PI) / 180;
+        // 源码公式：direction = (-sin(angle), cos(angle))
+        const ox = -Math.sin(finalRad) * offsetDist;
+        const oy = Math.cos(finalRad) * offsetDist;
+        positionSource = locHit ? locHit.source : 'planet_scope';
+        for (let i = 0; i < repeatCount; i++) {
+            instances.push({
+                x: bx + ox,
+                y: by + oy,
+                z: offsetHeight,
+                angleDeg: finalAngleDeg,
+            });
+        }
+    } else {
+        // 对齐 CCreateAmbientObjectEffect::ExecuteActual：solar_system 使用三角形径向分布 [0, innerRadius]
+        positionSource = isSystemScatter ? 'solar_system' : `unresolved(${locationRef})`;
+        for (let i = 0; i < repeatCount; i++) {
+            const seed = pending.node.line * 131 + i * 97;
+            const u1 = seededFraction(seed + 1);
+            const u2 = seededFraction(seed + 2);
+            const tri = (u1 + u2) > 1 ? 2 - (u1 + u2) : (u1 + u2);
+            const r = tri * innerRadius;
+            const ang = seededFraction(seed + 3) * Math.PI * 2;
+            instances.push({
+                x: Math.cos(ang) * r,
+                y: Math.sin(ang) * r,
+                z: offsetHeight,
+                angleDeg: (ang * 180) / Math.PI,
+            });
+        }
+    }
+
+    const first = instances[0] ?? { x: 0, y: 0, z: 0, angleDeg: 0 };
+    return {
+        type,
+        locationRef,
+        entityOffset,
+        entityOffsetAngle,
+        entityOffsetHeight,
+        scale,
+        scriptedScale,
+        entityScaleToSize,
+        use3dLocation,
+        entityFaceObjectRef,
+        baseAngleTowardsRef,
+        repeatCount,
+        line: pending.node.line,
+        endLine: pending.node.endLine ?? pending.node.line,
+        resolvedX: first.x,
+        resolvedY: first.y,
+        resolvedZ: first.z,
+        resolvedAngleDeg: first.angleDeg,
+        instances,
+        positionSource,
+    };
+}
+
 // ─── Build Solar System ─────────────────────────────────────────────────────
 
-function buildSolarSystem(key: string, nodes: PdxNode[], line: number, endLine: number, ringWorlds?: Set<string>): SolarSystem {
+function buildSolarSystem(
+    key: string,
+    nodes: PdxNode[],
+    line: number,
+    endLine: number,
+    variables: Map<string, number>,
+    ringWorlds?: Set<string>,
+): SolarSystem {
     const displayName = strProp(nodes, 'name');
     const starClass = strProp(nodes, 'class') ?? '';
+    const entity = strProp(nodes, 'entity');
     const usage = strProp(nodes, 'usage');
+    const maxInstances = numProp(nodes, 'max_instances', variables);
+    const spawnOdds = numProp(nodes, 'spawn_odds', variables);
+    const preventAnomalies = strProp(nodes, 'prevent_anomalies') === 'yes';
+    const scaledSpawnChance = numProp(nodes, 'scaled_spawn_chance', variables);
     const flags = parseFlags(nodes);
 
     // Asteroid belts
@@ -317,13 +891,15 @@ function buildSolarSystem(key: string, nodes: PdxNode[], line: number, endLine: 
     for (const n of nodes) {
         if (n.key === 'asteroid_belt' && n.children) {
             const beltType = strProp(n.children, 'type') ?? 'rocky_asteroid_belt';
-            const radius = numProp(n.children, 'radius') ?? 0;
+            const radius = numProp(n.children, 'radius', variables) ?? 0;
             asteroidBelts.push({ beltType, radius, line: n.line });
         }
     }
 
-    // Collect top-level planet blocks and change_orbit commands in order
+    // Collect top-level planet blocks, change_orbit commands, and system init_effects
     const bodies: CelestialBody[] = [];
+    const bodyEffectCollector: RawBodyInitEffects[] = [];
+    const systemInitEffects: PdxNode[] = [];
     let cumulativeOrbit = 0;
     let cumulativeAngle = 0;
     let lastChangeOrbitLine = -1;
@@ -332,14 +908,19 @@ function buildSolarSystem(key: string, nodes: PdxNode[], line: number, endLine: 
     const bodyChangeOrbitMap: { line: number; value: number }[] = [];
 
     for (const n of nodes) {
-        if (n.key === 'change_orbit' && typeof n.value === 'number') {
+        if (n.key === 'change_orbit') {
+            const delta = resolveChangeOrbitNode(n, variables);
             lastChangeOrbitLine = n.line;
-            lastChangeOrbitValue = n.value;
-            cumulativeOrbit += n.value;
+            lastChangeOrbitValue = delta;
+            cumulativeOrbit += delta;
+            continue;
+        }
+        if (n.key === 'init_effect' && n.children) {
+            systemInitEffects.push(...n.children);
             continue;
         }
         if (n.key === 'planet' && n.children) {
-            const body = buildBody('planet', n.children, n.line, n.endLine ?? n.line);
+            const body = buildBody('planet', n.children, n.line, n.endLine ?? n.line, variables, bodyEffectCollector);
 
             // First planet with orbit_distance = 0 is the star
             const thisOrbitDist = resolveOrbitDistance(body.orbitDistance);
@@ -347,38 +928,72 @@ function buildSolarSystem(key: string, nodes: PdxNode[], line: number, endLine: 
                 body.bodyType = 'star';
             }
 
-            // Accumulate orbit
-            body.resolvedOrbitRadius = cumulativeOrbit + thisOrbitDist;
-            cumulativeAngle += resolveOrbitAngle(body.orbitAngle, body.line);
-            body.resolvedOrbitAngle = cumulativeAngle;
-            body.resolvedSize = resolveValue(body.size, 15);
-            body.resolvedCount = resolveCount(body.count);
+            // Accumulate orbit (including count > 1 per-instance progression)
+            const next = resolveBodySequenceItem(body, cumulativeOrbit, cumulativeAngle);
+            cumulativeOrbit = next.cumulativeOrbit;
+            cumulativeAngle = next.cumulativeAngle;
 
-            // Update cumulative orbit for next sibling
-            cumulativeOrbit = body.resolvedOrbitRadius;
-
-            // Resolve moons recursively (handles sub-moons, ring worlds at any depth)
+            // Resolve moons & sub-planets recursively
             resolveMoonsRecursive(body);
-
-            // Resolve sub-planets (binary star companions)
-            let subCumulativeOrbit = 0;
-            let subCumulativeAngle = 0;
-            for (const sub of body.subPlanets) {
-                const subDist = resolveOrbitDistance(sub.orbitDistance);
-                subCumulativeAngle += resolveOrbitAngle(sub.orbitAngle, sub.line);
-                sub.resolvedOrbitRadius = subCumulativeOrbit + subDist;
-                sub.resolvedOrbitAngle = subCumulativeAngle;
-                sub.resolvedSize = resolveValue(sub.size, 15);
-                sub.resolvedCount = resolveCount(sub.count);
-                subCumulativeOrbit = sub.resolvedOrbitRadius;
-
-                // Resolve sub-planet moons recursively
-                resolveMoonsRecursive(sub);
-            }
+            resolveSubPlanetsRecursive(body);
 
             bodies.push(body);
             bodyChangeOrbitMap.push({ line: lastChangeOrbitLine, value: lastChangeOrbitValue });
         }
+    }
+
+    // ── 计算天体坐标与星系半径（对齐 4.6 CalculateRadius） ─────────────────
+    const bodyCoords = new Map<CelestialBody, BodyCoord>();
+    const maxOrbit = computeBodyWorldCoords(bodies, 0, 0, bodyCoords);
+    const innerRadius = Math.max(SYSTEM_MIN_INNER_RADIUS, maxOrbit + SYSTEM_INNER_RADIUS_OFFSET);
+    const outerRadius = innerRadius + SYSTEM_OUTER_RADIUS_OFFSET;
+    const warningRadius = CELESTIAL_WARNING_COORDINATE_VALUE;
+
+    // ── 扫描 init_effect 并解析巨构 / 环境物体 / add_asteroid_belt ───────────
+    const targetMap = new Map<string, BodyCoord>();
+    const pendingMegas: PendingMega[] = [];
+    const pendingAmbients: PendingAmbient[] = [];
+
+    for (const item of bodyEffectCollector) {
+        scanInitEffectNodes(
+            item.initEffectNodes,
+            item.body,
+            flags,
+            asteroidBelts,
+            variables,
+            targetMap,
+            bodyCoords,
+            pendingMegas,
+            pendingAmbients,
+            1,
+        );
+    }
+    if (systemInitEffects.length > 0) {
+        scanInitEffectNodes(
+            systemInitEffects,
+            undefined,
+            flags,
+            asteroidBelts,
+            variables,
+            targetMap,
+            bodyCoords,
+            pendingMegas,
+            pendingAmbients,
+            1,
+        );
+    }
+
+    const starBody = bodies.find(b => b.bodyType === 'star') ?? bodies[0];
+    const starCoord: BodyCoord = (starBody && bodyCoords.get(starBody)) || { x: 0, y: 0, body: starBody };
+    const megastructures: SystemMegastructure[] = [];
+    for (const pm of pendingMegas) {
+        const resolved = resolveMegastructure(pm, variables, targetMap, bodyCoords, starCoord);
+        if (resolved) megastructures.push(resolved);
+    }
+    const ambientObjects: SystemAmbientObject[] = [];
+    for (const pa of pendingAmbients) {
+        const resolved = resolveAmbientObject(pa, variables, targetMap, bodyCoords, starCoord, innerRadius);
+        if (resolved) ambientObjects.push(resolved);
     }
 
     // ── Post-process: detect ring world groups at all levels ──────────────
@@ -389,10 +1004,20 @@ function buildSolarSystem(key: string, nodes: PdxNode[], line: number, endLine: 
         key,
         displayName,
         starClass,
+        entity,
         flags,
         usage,
+        maxInstances,
+        spawnOdds,
+        preventAnomalies,
+        scaledSpawnChance,
+        innerRadius,
+        outerRadius,
+        warningRadius,
         asteroidBelts,
         bodies,
+        megastructures,
+        ambientObjects,
         line,
         endLine,
     };
@@ -517,6 +1142,7 @@ export function parseSolarSystemFile(content: string, ringWorlds?: Set<string>):
     const tokens = tokenize(content);
     const parser = new PdxTokenParser(tokens, undefined, { preservePercent: false, logErrors: false });
     const rootNodes = parser.parse();
+    const variables = extractScriptedVariables(rootNodes);
 
     const systems: SolarSystem[] = [];
     for (const node of rootNodes) {
@@ -526,7 +1152,7 @@ export function parseSolarSystemFile(content: string, ringWorlds?: Set<string>):
             const hasClass = node.children.some(c => c.key === 'class');
             const hasPlanet = node.children.some(c => c.key === 'planet');
             if (hasClass || hasPlanet) {
-                systems.push(buildSolarSystem(node.key, node.children, node.line, node.endLine ?? node.line, ringWorlds));
+                systems.push(buildSolarSystem(node.key, node.children, node.line, node.endLine ?? node.line, variables, ringWorlds));
             }
         }
     }
