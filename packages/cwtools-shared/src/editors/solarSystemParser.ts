@@ -157,6 +157,37 @@ export interface CelestialBody {
     ringGroupAnchorLine?: number;  // line of the anchor body for this ring group
 }
 
+export interface SystemStarbase {
+    name?: string;
+    size?: string;
+    owner?: string;
+    modules: string[];
+    buildings: string[];
+    line: number;
+    endLine: number;
+    resolvedX: number;
+    resolvedY: number;
+}
+
+export interface SystemFleet {
+    name?: string;
+    owner?: string;
+    locationRef?: string;
+    shipDesigns: string[];
+    shipCount: number;
+    line: number;
+    endLine: number;
+    resolvedX: number;
+    resolvedY: number;
+    positionSource: string;
+}
+
+export interface SystemEffectHint {
+    kind: 'every_system_planet' | 'random_system_planet' | 'if' | 'else_if' | 'else' | 'random_list';
+    summary: string;
+    line: number;
+}
+
 export interface SolarSystem {
     key: string;                // top-level block identifier
     displayName?: string;       // name = "..." value
@@ -176,6 +207,10 @@ export interface SolarSystem {
     bodies: CelestialBody[];    // all top-level bodies (star + planets)
     megastructures: SystemMegastructure[];
     ambientObjects: SystemAmbientObject[];
+    /** init_effect 中静态提取的星基、初始舰队与动态脚本分支提示 */
+    starbases?: SystemStarbase[];
+    fleets?: SystemFleet[];
+    effectHints?: SystemEffectHint[];
     line: number;
     endLine: number;
 }
@@ -186,22 +221,85 @@ import { TokenType, Token, tokenize } from './pdxTokenizer';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-/** 解析文件级 `@variable = <number>` 数值常量（仅收纯数值，忽略表达式） */
+/** 无 eval 的安全四则算术求值器，用于解析 `@[ ... ]` 中的简单常量表达式 */
+function evalSimpleArithExpr(expr: string, vars: Map<string, number>): number | undefined {
+    const inner = expr.replace(/^@\[\s*|\s*\]$/g, '').trim();
+    if (!inner) return undefined;
+    const tokens = inner.match(/@[A-Za-z0-9_]+|\d+(?:\.\d+)?|[()+\-*/]/g);
+    if (!tokens || tokens.join('').length !== inner.replace(/\s+/g, '').length) return undefined;
+    let pos = 0;
+    const parsePrimary = (): number | undefined => {
+        const tok = tokens[pos++];
+        if (!tok) return undefined;
+        if (tok === '(') {
+            const v = parseAddSub();
+            if (tokens[pos++] !== ')') return undefined;
+            return v;
+        }
+        if (tok === '-') {
+            const v = parsePrimary();
+            return v === undefined ? undefined : -v;
+        }
+        if (tok === '+') return parsePrimary();
+        if (tok.startsWith('@')) return vars.get(tok);
+        const n = parseFloat(tok);
+        return Number.isFinite(n) ? n : undefined;
+    };
+    const parseMulDiv = (): number | undefined => {
+        let left = parsePrimary();
+        if (left === undefined) return undefined;
+        while (tokens[pos] === '*' || tokens[pos] === '/') {
+            const op = tokens[pos++];
+            const right = parsePrimary();
+            if (right === undefined || (op === '/' && right === 0)) return undefined;
+            left = op === '*' ? left * right : left / right;
+        }
+        return left;
+    };
+    const parseAddSub = (): number | undefined => {
+        let left = parseMulDiv();
+        if (left === undefined) return undefined;
+        while (tokens[pos] === '+' || tokens[pos] === '-') {
+            const op = tokens[pos++];
+            const right = parseMulDiv();
+            if (right === undefined) return undefined;
+            left = op === '+' ? left + right : left - right;
+        }
+        return left;
+    };
+    const out = parseAddSub();
+    return pos === tokens.length && out !== undefined && Number.isFinite(out) ? out : undefined;
+}
+
+/** 解析文件级 `@variable = <number | @[ expr ]>` 数值常量（支持简单依赖与四则运算） */
 function extractScriptedVariables(nodes: PdxNode[]): Map<string, number> {
     const vars = new Map<string, number>();
     for (const n of nodes) {
         if (!n.key.startsWith('@') || n.children || n.value === undefined) continue;
-        const num = typeof n.value === 'number' ? n.value : parseFloat(String(n.value));
+        if (typeof n.value === 'number' && Number.isFinite(n.value)) {
+            vars.set(n.key, n.value);
+            continue;
+        }
+        const raw = String(n.value).trim();
+        if (raw.startsWith('@[')) {
+            const calc = evalSimpleArithExpr(raw, vars);
+            if (calc !== undefined) vars.set(n.key, calc);
+            continue;
+        }
+        const num = parseFloat(raw);
         if (Number.isFinite(num)) vars.set(n.key, num);
     }
     return vars;
 }
 
-/** 解析数值字面量或 `@variable` 引用 */
+/** 解析数值字面量、`@variable` 引用或 `@[ expr ]` 常量表达式 */
 function resolveNumberToken(raw: unknown, variables: Map<string, number>): number | undefined {
     if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
     if (typeof raw === 'string') {
         const trimmed = raw.trim();
+        if (trimmed.startsWith('@[')) {
+            return evalSimpleArithExpr(trimmed, variables);
+        }
         if (trimmed.startsWith('@')) {
             const v = variables.get(trimmed);
             return v !== undefined && Number.isFinite(v) ? v : undefined;
@@ -555,7 +653,17 @@ interface PendingAmbient {
     repeatCount: number;
 }
 
-/** 递归扫描 init_effect 块：收集 event_target、flags、set_planet_entity、add_asteroid_belt、spawn_megastructure、create_ambient_object */
+interface PendingStarbase {
+    node: PdxNode;
+    contextBody?: CelestialBody;
+}
+
+interface PendingFleet {
+    node: PdxNode;
+    contextBody?: CelestialBody;
+}
+
+/** 递归扫描 init_effect 块：收集 event_target、flags、set_planet_entity、add_asteroid_belt、spawn_megastructure、create_ambient_object、create_starbase、create_fleet 及条件/随机分支提示 */
 function scanInitEffectNodes(
     nodes: PdxNode[],
     contextBody: CelestialBody | undefined,
@@ -566,6 +674,9 @@ function scanInitEffectNodes(
     bodyCoords: Map<CelestialBody, BodyCoord>,
     pendingMegas: PendingMega[],
     pendingAmbients: PendingAmbient[],
+    pendingStarbases: PendingStarbase[],
+    pendingFleets: PendingFleet[],
+    effectHints: SystemEffectHint[],
     repeatMultiplier: number,
     depth = 0,
 ): void {
@@ -596,6 +707,10 @@ function scanInitEffectNodes(
             pendingMegas.push({ node: n, contextBody });
         } else if (n.key === 'create_ambient_object' && n.children) {
             pendingAmbients.push({ node: n, contextBody, repeatCount: Math.min(MAX_REPEAT_INSTANCES, repeatMultiplier) });
+        } else if (n.key === 'create_starbase' && n.children) {
+            pendingStarbases.push({ node: n, contextBody });
+        } else if (n.key === 'create_fleet' && n.children) {
+            pendingFleets.push({ node: n, contextBody });
         } else if (n.key === 'while' && n.children) {
             const rawCount = numProp(n.children, 'count', variables) ?? 1;
             const nextRepeat = Math.max(1, Math.min(MAX_REPEAT_INSTANCES, Math.round(repeatMultiplier * Math.max(1, rawCount))));
@@ -609,10 +724,29 @@ function scanInitEffectNodes(
                 bodyCoords,
                 pendingMegas,
                 pendingAmbients,
+                pendingStarbases,
+                pendingFleets,
+                effectHints,
                 nextRepeat,
                 depth + 1,
             );
+        } else if (n.key === 'every_system_planet' || n.key === 'random_system_planet') {
+            if (n.children) {
+                effectHints.push({ kind: n.key, summary: `${n.key} (dynamic scope)`, line: n.line });
+                scanInitEffectNodes(
+                    n.children, contextBody, systemFlags, asteroidBelts, variables, targetMap, bodyCoords,
+                    pendingMegas, pendingAmbients, pendingStarbases, pendingFleets, effectHints, repeatMultiplier, depth + 1,
+                );
+            }
         } else if ((n.key === 'prev' || n.key === 'solar_system' || n.key === 'system_star' || n.key === 'if' || n.key === 'else' || n.key === 'else_if' || n.key === 'random_list') && n.children) {
+            if (n.key === 'if' || n.key === 'else_if' || n.key === 'else') {
+                const cond = n.children.find(c => c.key === 'limit' && c.children);
+                const condText = cond?.children?.map(c => c.key).slice(0, 3).join(', ') ?? '';
+                effectHints.push({ kind: n.key, summary: condText ? `${n.key} (${condText})` : n.key, line: n.line });
+            } else if (n.key === 'random_list') {
+                const weights = n.children.filter(c => /^\d+$/.test(c.key)).map(c => c.key).join('/');
+                effectHints.push({ kind: 'random_list', summary: weights ? `random_list [${weights}]` : 'random_list', line: n.line });
+            }
             const nextBody = n.key === 'prev' ? undefined : contextBody;
             scanInitEffectNodes(
                 n.children,
@@ -624,6 +758,9 @@ function scanInitEffectNodes(
                 bodyCoords,
                 pendingMegas,
                 pendingAmbients,
+                pendingStarbases,
+                pendingFleets,
+                effectHints,
                 repeatMultiplier,
                 depth + 1,
             );
@@ -949,10 +1086,13 @@ function buildSolarSystem(
     const outerRadius = innerRadius + SYSTEM_OUTER_RADIUS_OFFSET;
     const warningRadius = CELESTIAL_WARNING_COORDINATE_VALUE;
 
-    // ── 扫描 init_effect 并解析巨构 / 环境物体 / add_asteroid_belt ───────────
+    // ── 扫描 init_effect 并解析巨构 / 环境物体 / 星基 / 舰队 / add_asteroid_belt ───────────
     const targetMap = new Map<string, BodyCoord>();
     const pendingMegas: PendingMega[] = [];
     const pendingAmbients: PendingAmbient[] = [];
+    const pendingStarbases: PendingStarbase[] = [];
+    const pendingFleets: PendingFleet[] = [];
+    const effectHints: SystemEffectHint[] = [];
 
     for (const item of bodyEffectCollector) {
         scanInitEffectNodes(
@@ -965,6 +1105,9 @@ function buildSolarSystem(
             bodyCoords,
             pendingMegas,
             pendingAmbients,
+            pendingStarbases,
+            pendingFleets,
+            effectHints,
             1,
         );
     }
@@ -979,6 +1122,9 @@ function buildSolarSystem(
             bodyCoords,
             pendingMegas,
             pendingAmbients,
+            pendingStarbases,
+            pendingFleets,
+            effectHints,
             1,
         );
     }
@@ -994,6 +1140,63 @@ function buildSolarSystem(
     for (const pa of pendingAmbients) {
         const resolved = resolveAmbientObject(pa, variables, targetMap, bodyCoords, starCoord, innerRadius);
         if (resolved) ambientObjects.push(resolved);
+    }
+    const starbases: SystemStarbase[] = [];
+    for (const ps of pendingStarbases) {
+        const ch = ps.node.children;
+        if (!ch) continue;
+        const baseCoord = (ps.contextBody && bodyCoords.get(ps.contextBody)) || starCoord;
+        const modules = ch.filter(c => c.key === 'module' && c.value !== undefined).map(c => String(c.value));
+        const buildings = ch.filter(c => c.key === 'building' && c.value !== undefined).map(c => String(c.value));
+        starbases.push({
+            name: strProp(ch, 'name'),
+            size: strProp(ch, 'size'),
+            owner: strProp(ch, 'owner'),
+            modules,
+            buildings,
+            line: ps.node.line,
+            endLine: ps.node.endLine ?? ps.node.line,
+            resolvedX: baseCoord.x,
+            resolvedY: baseCoord.y,
+        });
+    }
+    const fleets: SystemFleet[] = [];
+    for (const pf of pendingFleets) {
+        const ch = pf.node.children;
+        if (!ch) continue;
+        const effectBlock = ch.find(c => c.key === 'effect' && c.children)?.children ?? ch;
+        const locRef = strProp(effectBlock, 'location') ?? strProp(ch, 'location');
+        const dist = numProp(effectBlock, 'distance', variables) ?? 0;
+        const ang = numProp(effectBlock, 'angle', variables) ?? ((pf.node.line * 47) % 360);
+        const locHit = lookupTargetCoord(locRef, targetMap, starCoord);
+        const selfCoord = pf.contextBody ? bodyCoords.get(pf.contextBody) : undefined;
+        const base = locHit?.coord ?? selfCoord ?? starCoord;
+        const off = orbitalOffsetToWorld(dist, ang);
+        const shipDesigns: string[] = [];
+        const walkShips = (list: PdxNode[]) => {
+            for (const item of list) {
+                if (item.key === 'create_ship' && item.children) {
+                    const d = strProp(item.children, 'design') ?? strProp(item.children, 'name');
+                    if (d) shipDesigns.push(d);
+                } else if (item.key === 'while' && item.children) {
+                    const cnt = Math.min(20, Math.max(1, numProp(item.children, 'count', variables) ?? 1));
+                    for (let k = 0; k < cnt; k++) walkShips(item.children);
+                }
+            }
+        };
+        walkShips(effectBlock);
+        fleets.push({
+            name: strProp(ch, 'name'),
+            owner: strProp(effectBlock, 'owner') ?? strProp(ch, 'owner'),
+            locationRef: locRef,
+            shipDesigns: [...new Set(shipDesigns)],
+            shipCount: shipDesigns.length,
+            line: pf.node.line,
+            endLine: pf.node.endLine ?? pf.node.line,
+            resolvedX: base.x + off.x,
+            resolvedY: base.y + off.y,
+            positionSource: locHit ? locHit.source : selfCoord ? 'planet_scope' : 'system_star',
+        });
     }
 
     // ── Post-process: detect ring world groups at all levels ──────────────
@@ -1018,6 +1221,9 @@ function buildSolarSystem(
         bodies,
         megastructures,
         ambientObjects,
+        starbases: starbases.length > 0 ? starbases : undefined,
+        fleets: fleets.length > 0 ? fleets : undefined,
+        effectHints: effectHints.length > 0 ? effectHints : undefined,
         line,
         endLine,
     };
@@ -1143,6 +1349,29 @@ export function parseSolarSystemFile(content: string, ringWorlds?: Set<string>):
     const parser = new PdxTokenParser(tokens, undefined, { preservePercent: false, logErrors: false });
     const rootNodes = parser.parse();
     const variables = extractScriptedVariables(rootNodes);
+    // PdxTokenParser 会消费掉顶层 @var 声明并仅做单层文本内联；这里直接扫描顶层 token 补齐依赖变量供 @[ expr ] 求值
+    let braceDepth = 0;
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i]!;
+        if (tok.type === TokenType.LBrace) { braceDepth++; continue; }
+        if (tok.type === TokenType.RBrace) { braceDepth = Math.max(0, braceDepth - 1); continue; }
+        if (
+            braceDepth === 0
+            && tok.value.startsWith('@')
+            && tokens[i + 1]?.type === TokenType.Equals
+            && tokens[i + 2]
+        ) {
+            const rawVal = tokens[i + 2]!.value.trim();
+            if (rawVal.startsWith('@[')) {
+                const calc = evalSimpleArithExpr(rawVal, variables);
+                if (calc !== undefined) variables.set(tok.value, calc);
+            } else {
+                const num = parseFloat(rawVal);
+                if (Number.isFinite(num)) variables.set(tok.value, num);
+            }
+            i += 2;
+        }
+    }
 
     const systems: SolarSystem[] = [];
     for (const node of rootNodes) {

@@ -220,6 +220,21 @@ export interface ShipDesignMeshSettingAssetData {
     shader?: string;
 }
 
+export interface ShipDesignAnimationAssetData {
+    stateName?: string;
+    animName: string;
+    animUri?: string;
+    animBase64?: string;
+    playbackRate?: number;
+}
+
+export interface ShipDesignEntityGameData {
+    bloomFactor?: number;
+    uvAnimationSpeed?: number;
+    uvAnimationDirection?: [number, number];
+    dissolveOnDeath?: number;
+}
+
 export interface ShipDesignEntityAssetData {
     name: string;
     meshUri?: string;
@@ -229,6 +244,9 @@ export interface ShipDesignEntityAssetData {
     meshSettings: ShipDesignMeshSettingAssetData[];
     attaches: Array<{ locatorName: string; entity: ShipDesignEntityAssetData }>;
     textureMap: Record<string, string>;
+    defaultState?: string;
+    animations?: ShipDesignAnimationAssetData[];
+    gameData?: ShipDesignEntityGameData | null;
 }
 
 /** A component offered by the library; `tier` is its 1-based position in the `upgrades_to` chain. */

@@ -17,6 +17,7 @@ import {
     type MeshSettingOverride,
 } from 'cwtools-shared/editors';
 import type {
+    ShipDesignAnimationAssetData,
     ShipDesignEntityAssetData,
     ShipDesignMeshSettingAssetData,
 } from 'cwtools-shared/editors';
@@ -235,6 +236,47 @@ export class ShipDesignResourceLoader {
             if (child) attaches.push({ locatorName: attach.locatorName, entity: child });
         }
         const scale = (entity.scale ?? 1) * (mesh?.scale ?? 1);
+        // 解析实体绑定的动画（最多 4 条，优先 default_state 与 idle）
+        const animations: ShipDesignAnimationAssetData[] = [];
+        const seenAnims = new Set<string>();
+        const orderedStates = [...entity.states].sort((a, b) => {
+            const rank = (s: typeof a) => {
+                const lower = s.name.toLowerCase();
+                if (entity.defaultState && lower === key(entity.defaultState)) return 0;
+                if (lower === 'idle') return 1;
+                return 2;
+            };
+            return rank(a) - rank(b);
+        });
+        for (const st of orderedStates) {
+            if (animations.length >= 4 || !st.animation) continue;
+            const animKey = key(st.animation);
+            if (seenAnims.has(animKey)) continue;
+            let animFile = mesh?.animations?.[st.animation] ?? graph.animations.get(st.animation);
+            if (!animFile && mesh?.animations) {
+                for (const [k, v] of Object.entries(mesh.animations)) {
+                    if (key(k) === animKey) { animFile = v; break; }
+                }
+            }
+            if (!animFile) {
+                for (const [k, v] of graph.animations) {
+                    if (key(k) === animKey) { animFile = v; break; }
+                }
+            }
+            if (!animFile) continue;
+            const absAnim = this.source.resolvePath(animFile);
+            const animUri = absAnim ? this.toUri(absAnim) : undefined;
+            const animBase64 = animUri ? undefined : await this.meshBase64(animFile);
+            if (!animUri && !animBase64) continue;
+            seenAnims.add(animKey);
+            animations.push({
+                stateName: st.name,
+                animName: st.animation,
+                animUri,
+                animBase64,
+                playbackRate: st.animationSpeed,
+            });
+        }
         return {
             name: entity.name,
             meshUri,
@@ -250,6 +292,14 @@ export class ShipDesignResourceLoader {
             meshSettings,
             attaches,
             textureMap,
+            defaultState: entity.defaultState,
+            animations: animations.length > 0 ? animations : undefined,
+            gameData: entity.gameData ? {
+                bloomFactor: entity.gameData.bloomFactor,
+                uvAnimationSpeed: entity.gameData.uvAnimationSpeed,
+                uvAnimationDirection: entity.gameData.uvAnimationDirection,
+                dissolveOnDeath: entity.gameData.dissolveOnDeath,
+            } : null,
         };
     }
 
