@@ -113,6 +113,8 @@ export interface RingSegment {
     endLine: number;
     planetClass: string;
     name?: string;
+    /** 若环段通过 `init_effect = { set_planet_entity = { entity = ... } }` 覆写了模型，透传给 3D 视图 */
+    entity?: string;
     startAngle: number;   // degrees
     endAngle: number;     // degrees
     color: string;        // fill color for this segment
@@ -1373,6 +1375,7 @@ function groupRingWorlds(bodies: CelestialBody[], bodyChangeOrbitMap: { line: nu
                 endLine: body.endLine,
                 planetClass: body.planetClass,
                 name: body.name,
+                ...(body.entity ? { entity: body.entity } : {}),
                 startAngle,
                 endAngle,
                 color: getRingColor(body.planetClass),

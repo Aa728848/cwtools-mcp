@@ -74,12 +74,19 @@ export interface StateParticleEvent {
 
 /** The shader-facing fields of an entity's `game_data` block. */
 export interface EntityGameData {
+    shaderType?: string;
     bloomFactor?: number;
     uvAnimationSpeed?: number;
     /** `uv_animation_direction = { x y }` -- two components, unlike other vectors. */
     uvAnimationDirection?: [number, number];
     /** `ShipVars.b` for the dissolve families. */
     dissolveOnDeath?: number;
+    /** 宇宙风暴等 `PDXMeshWPO` 顶点偏移参数 */
+    wpoAnimationSpeed?: number;
+    wpoAnimationDirection?: [number, number];
+    wpoAnimationScale?: number;
+    wpoAnimationBigScale?: number;
+    wpoAnimationOffsetStrength?: number;
 }
 
 export interface EntityDefinition {
@@ -88,6 +95,8 @@ export interface EntityDefinition {
     scale?: number;
     /** Entity-level animation rate; multiplied by the state's `animation_speed`. */
     playbackRate?: number;
+    erosionIn?: number;
+    erosionOut?: number;
     gameData?: EntityGameData;
     defaultState?: string;
     states: StateDefinition[];
@@ -438,10 +447,16 @@ function parseGameDataBlock(ctx: ParseCtx): EntityGameData {
         if (peek(ctx)?.value !== '=') continue;
         advance(ctx);
         switch (key) {
+            case 'shader_type': data.shaderType = advance(ctx)?.value.replace(/"/g, ''); break;
             case 'bloom_factor': data.bloomFactor = parseNumber(ctx); break;
             case 'uv_animation_speed': data.uvAnimationSpeed = parseNumber(ctx); break;
             case 'uv_animation_direction': data.uvAnimationDirection = parseNumberPair(ctx); break;
             case 'dissolve_on_death': data.dissolveOnDeath = parseNumber(ctx); break;
+            case 'wpo_animation_speed': data.wpoAnimationSpeed = parseNumber(ctx); break;
+            case 'wpo_animation_direction': data.wpoAnimationDirection = parseNumberPair(ctx); break;
+            case 'wpo_animation_scale': data.wpoAnimationScale = parseNumber(ctx); break;
+            case 'wpo_animation_big_scale': data.wpoAnimationBigScale = parseNumber(ctx); break;
+            case 'wpo_animation_offset_strength': data.wpoAnimationOffsetStrength = parseNumber(ctx); break;
             default: {
                 const next = peek(ctx);
                 if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
@@ -472,6 +487,8 @@ function parseEntityBlock(ctx: ParseCtx, filePath: string): EntityDefinition {
             case 'clone': entity.clone = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'scale': entity.scale = parseNumber(ctx); break;
             case 'playback_rate': entity.playbackRate = parseNumber(ctx); break;
+            case 'erosion_in': entity.erosionIn = parseNumber(ctx); break;
+            case 'erosion_out': entity.erosionOut = parseNumber(ctx); break;
             case 'game_data': entity.gameData = parseGameDataBlock(ctx); break;
             case 'default_state': entity.defaultState = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'locator': entity.locators.push(parseLocatorBlock(ctx)); break;
@@ -646,6 +663,8 @@ export function buildEntityGraph(
         if (!entity.pdxmesh) entity.pdxmesh = parent.pdxmesh;
         if (entity.scale === undefined) entity.scale = parent.scale;
         if (entity.playbackRate === undefined) entity.playbackRate = parent.playbackRate;
+        if (entity.erosionIn === undefined) entity.erosionIn = parent.erosionIn;
+        if (entity.erosionOut === undefined) entity.erosionOut = parent.erosionOut;
         if (!entity.gameData && parent.gameData) entity.gameData = parent.gameData;
         if (!entity.defaultState && parent.defaultState) entity.defaultState = parent.defaultState;
         if (entity.states.length === 0) entity.states = [...parent.states];
