@@ -1,9 +1,53 @@
 import { isFiniteNumber, isRecord } from './protocolValidation';
 
+export interface GuiResolutionRuleOverrides {
+    position?: { x: number; y: number; percentX?: boolean; percentY?: boolean };
+    size?: { width: number; height: number; explicit?: boolean; usesWidthHeight?: boolean; percentW?: boolean; percentH?: boolean };
+    orientation?: string;
+    origo?: string;
+    scale?: number;
+    rotation?: number;
+    alpha?: number;
+    centerPosition?: boolean;
+    margin?: { top: number; bottom: number; left: number; right: number };
+    marginPercent?: { top?: boolean; bottom?: boolean; left?: boolean; right?: boolean };
+    spacing?: number;
+    slotSize?: { width: number; height: number };
+    textBorderSize?: { x: number; y: number };
+    maxWidth?: number;
+    maxHeight?: number;
+    format?: string;
+    font?: string;
+    text?: string;
+    frame?: number;
+    clipping?: boolean;
+    alwaysTransparent?: boolean;
+    spriteKey?: string;
+    spriteAttr?: 'spriteType' | 'quadTextureSprite';
+    spriteTexture?: string;
+    spriteDefType?: string;
+    noOfFrames?: number;
+    textureWidth?: number;
+    textureHeight?: number;
+    borderSize?: { x: number; y: number };
+    horizontal?: boolean;
+}
+
+export interface GuiResolutionRule {
+    kind: 'resolution' | 'scaled';
+    minWidth?: number;
+    maxWidth?: number;
+    minHeight?: number;
+    maxHeight?: number;
+    overrides: GuiResolutionRuleOverrides;
+}
+
 export interface GuiElement {
     type: string;
     name: string;
     position: { x: number; y: number };
+    positionPercentX?: boolean;
+    positionPercentY?: boolean;
     size: { width: number; height: number };
     sizeExplicit?: boolean;
     sizeUsesXY?: boolean;
@@ -33,10 +77,16 @@ export interface GuiElement {
     rotation?: number;
     alpha?: number;
     centerPosition?: boolean;
+    /** `.gfx` 精灵九宫格边框尺寸 */
     borderSize?: { x: number; y: number };
+    /** `.gui` 控件自身文本内边距（与精灵九宫格 borderSize 区分） */
+    textBorderSize?: { x: number; y: number };
     margin?: { top: number; bottom: number; left: number; right: number };
+    marginPercent?: { top?: boolean; bottom?: boolean; left?: boolean; right?: boolean };
     spacing?: number;
     slotSize?: { width: number; height: number };
+    /** 控件上的 `if_resolution` / `if_scaled_resolution` 条件覆写规则 */
+    resolutionRules?: GuiResolutionRule[];
     children: GuiElement[];
     properties: Record<string, unknown>;
     line: number;

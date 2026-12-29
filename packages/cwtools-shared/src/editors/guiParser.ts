@@ -9,8 +9,8 @@
 // ─── Data Types ─────────────────────────────────────────────────────────────
 import { evaluateMathExpression } from './exprEval';
 import { TokenType, Token, tokenize } from './pdxTokenizer';
-import type { GuiElement } from './guiPreview';
-export type { GuiElement } from './guiPreview';
+import type { GuiElement, GuiResolutionRule, GuiResolutionRuleOverrides } from './guiPreview';
+export type { GuiElement, GuiResolutionRule, GuiResolutionRuleOverrides } from './guiPreview';
 
 /** Optional Host-supplied debug sink; the shared parser stays environment-neutral. */
 export interface GuiParserDebugSink {
@@ -267,60 +267,191 @@ function strProp(nodes: PdxNode[], key: string): string | undefined {
     return ci !== undefined ? String(ci.value) : undefined;
 }
 
-function getPos(nodes: PdxNode[]): { x: number; y: number } {
-    const p = nodes.find(n => n.key === 'position' && n.children);
+function parseNumOrPercent(nodes: PdxNode[], key: string): { value: number; isPercent: boolean } | undefined {
+    const rawStr = strProp(nodes, key);
+    const num = numProp(nodes, key);
+    if (rawStr !== undefined && rawStr.trim().endsWith('%')) {
+        const parsed = parseFloat(rawStr);
+        return { value: Number.isFinite(parsed) ? parsed : 0, isPercent: true };
+    }
+    if (num !== undefined) return { value: num, isPercent: false };
+    return undefined;
+}
+
+function getPos(nodes: PdxNode[]): { x: number; y: number; percentX?: boolean; percentY?: boolean } {
+    const p = nodes.find(n => n.key.toLowerCase() === 'position' && n.children);
     if (!p?.children) return { x: 0, y: 0 };
-    const x = numProp(p.children, 'x') ?? 0;
-    const y = numProp(p.children, 'y') ?? 0;
-    return { x, y };
+    const px = parseNumOrPercent(p.children, 'x');
+    const py = parseNumOrPercent(p.children, 'y');
+    return {
+        x: px?.value ?? 0,
+        y: py?.value ?? 0,
+        ...(px?.isPercent ? { percentX: true } : {}),
+        ...(py?.isPercent ? { percentY: true } : {}),
+    };
 }
 
 function getSize(nodes: PdxNode[]): { width: number; height: number; explicit: boolean; usesWidthHeight: boolean; percentW: boolean; percentH: boolean } {
-    const s = nodes.find(n => n.key === 'size' && n.children);
+    const s = nodes.find(n => n.key.toLowerCase() === 'size' && n.children);
     if (!s?.children) return { width: 0, height: 0, explicit: false, usesWidthHeight: false, percentW: false, percentH: false };
-    const hasWidth = numProp(s.children, 'width') !== undefined || strProp(s.children, 'width') !== undefined;
-    const hasHeight = numProp(s.children, 'height') !== undefined || strProp(s.children, 'height') !== undefined;
+    const wProp = parseNumOrPercent(s.children, 'width');
+    const hProp = parseNumOrPercent(s.children, 'height');
+    const hasWidth = wProp !== undefined;
+    const hasHeight = hProp !== undefined;
 
-    // Handle percentage values like "100%"
-    let percentW = false, percentH = false;
-    let w = numProp(s.children, 'width') ?? 0;
-    let h = numProp(s.children, 'height') ?? 0;
+    // 兼容 width/height 与 x/y 写法，并保留百分比标志（含 %% 结尾）
+    let percentW = wProp?.isPercent ?? false;
+    let percentH = hProp?.isPercent ?? false;
+    let w = wProp?.value ?? 0;
+    let h = hProp?.value ?? 0;
 
-    const wStr = strProp(s.children, 'width');
-    const hStr = strProp(s.children, 'height');
-    if (wStr && String(wStr).endsWith('%')) {
-        w = parseFloat(String(wStr)) || 100;
-        percentW = true;
+    if (wProp === undefined) {
+        const xProp = parseNumOrPercent(s.children, 'x');
+        if (xProp) { w = xProp.value; percentW = xProp.isPercent; }
     }
-    if (hStr && String(hStr).endsWith('%')) {
-        h = parseFloat(String(hStr)) || 100;
-        percentH = true;
+    if (hProp === undefined) {
+        const yProp = parseNumOrPercent(s.children, 'y');
+        if (yProp) { h = yProp.value; percentH = yProp.isPercent; }
     }
-
-    // Fallback to x/y keys
-    if (w === 0 && !percentW) w = numProp(s.children, 'x') ?? 0;
-    if (h === 0 && !percentH) h = numProp(s.children, 'y') ?? 0;
 
     return { width: w, height: h, explicit: true, usesWidthHeight: hasWidth || hasHeight, percentW, percentH };
 }
 
-function getMargin(nodes: PdxNode[]): { top: number; bottom: number; left: number; right: number } | undefined {
-    const m = nodes.find(n => n.key === 'margin' && n.children);
-    if (!m?.children) return undefined;
-    const top = numProp(m.children, 'top') ?? 0;
-    const bottom = numProp(m.children, 'bottom') ?? 0;
-    const left = numProp(m.children, 'left') ?? 0;
-    const right = numProp(m.children, 'right') ?? 0;
-    if (top === 0 && bottom === 0 && left === 0 && right === 0) return undefined;
-    return { top, bottom, left, right };
+function getMargin(nodes: PdxNode[]): {
+    margin?: { top: number; bottom: number; left: number; right: number };
+    marginPercent?: { top?: boolean; bottom?: boolean; left?: boolean; right?: boolean };
+} {
+    const m = nodes.find(n => n.key.toLowerCase() === 'margin' && n.children);
+    if (!m?.children) return {};
+    const top = parseNumOrPercent(m.children, 'top');
+    const bottom = parseNumOrPercent(m.children, 'bottom');
+    const left = parseNumOrPercent(m.children, 'left');
+    const right = parseNumOrPercent(m.children, 'right');
+    const tv = top?.value ?? 0;
+    const bv = bottom?.value ?? 0;
+    const lv = left?.value ?? 0;
+    const rv = right?.value ?? 0;
+    if (tv === 0 && bv === 0 && lv === 0 && rv === 0) return {};
+    const marginPercent: { top?: boolean; bottom?: boolean; left?: boolean; right?: boolean } = {};
+    if (top?.isPercent) marginPercent.top = true;
+    if (bottom?.isPercent) marginPercent.bottom = true;
+    if (left?.isPercent) marginPercent.left = true;
+    if (right?.isPercent) marginPercent.right = true;
+    return {
+        margin: { top: tv, bottom: bv, left: lv, right: rv },
+        ...(Object.keys(marginPercent).length > 0 ? { marginPercent } : {}),
+    };
+}
+
+function getTextBorderSize(nodes: PdxNode[]): { x: number; y: number } | undefined {
+    const b = nodes.find(n => n.key.toLowerCase() === 'bordersize' && n.children);
+    if (!b?.children) return undefined;
+    const bx = numProp(b.children, 'x') ?? 0;
+    const by = numProp(b.children, 'y') ?? 0;
+    if (bx === 0 && by === 0) return undefined;
+    return { x: bx, y: by };
 }
 
 function getSlotSize(nodes: PdxNode[]): { width: number; height: number } | undefined {
-    const s = nodes.find(n => n.key === 'slotSize' && n.children);
+    const s = nodes.find(n => n.key.toLowerCase() === 'slotsize' && n.children);
     if (!s?.children) return undefined;
     const w = numProp(s.children, 'width') ?? numProp(s.children, 'x') ?? 0;
     const h = numProp(s.children, 'height') ?? numProp(s.children, 'y') ?? 0;
     return { width: w, height: h };
+}
+
+/** 解析控件内 `if_resolution` / `if_scaled_resolution` 条件块（对齐 CResolutionCondition::ReadMember） */
+function extractResolutionRules(nodes: PdxNode[], spriteIndex: Map<string, SpriteInfo>): GuiResolutionRule[] | undefined {
+    const rules: GuiResolutionRule[] = [];
+    for (const node of nodes) {
+        const keyLower = node.key.toLowerCase();
+        if ((keyLower !== 'if_resolution' && keyLower !== 'if_scaled_resolution') || !node.children) continue;
+        const kind: 'resolution' | 'scaled' = keyLower === 'if_scaled_resolution' ? 'scaled' : 'resolution';
+        const rule: GuiResolutionRule = { kind, overrides: {} };
+        const ov: GuiResolutionRuleOverrides = rule.overrides;
+        const bodyNodes: PdxNode[] = [];
+        for (const child of node.children) {
+            const ck = child.key.toLowerCase();
+            if (ck === 'min_width' && typeof child.value === 'number') rule.minWidth = child.value;
+            else if (ck === 'max_width' && typeof child.value === 'number') rule.maxWidth = child.value;
+            else if (ck === 'min_height' && typeof child.value === 'number') rule.minHeight = child.value;
+            else if (ck === 'max_height' && typeof child.value === 'number') rule.maxHeight = child.value;
+            else bodyNodes.push(child);
+        }
+        if (bodyNodes.some(n => n.key.toLowerCase() === 'position' && n.children)) {
+            ov.position = getPos(bodyNodes);
+        }
+        if (bodyNodes.some(n => n.key.toLowerCase() === 'size' && n.children)) {
+            const sz = getSize(bodyNodes);
+            ov.size = {
+                width: sz.width,
+                height: sz.height,
+                explicit: sz.explicit,
+                usesWidthHeight: sz.usesWidthHeight,
+                percentW: sz.percentW || undefined,
+                percentH: sz.percentH || undefined,
+            };
+        }
+        if (bodyNodes.some(n => n.key.toLowerCase() === 'margin' && n.children)) {
+            const mg = getMargin(bodyNodes);
+            if (mg.margin) ov.margin = mg.margin;
+            if (mg.marginPercent) ov.marginPercent = mg.marginPercent;
+        }
+        const tbs = getTextBorderSize(bodyNodes);
+        if (tbs) ov.textBorderSize = tbs;
+        const ss = getSlotSize(bodyNodes);
+        if (ss) ov.slotSize = ss;
+
+        const orient = strProp(bodyNodes, 'orientation');
+        if (orient !== undefined) ov.orientation = orient;
+        const origo = strProp(bodyNodes, 'origo');
+        if (origo !== undefined) ov.origo = origo;
+        const scale = numProp(bodyNodes, 'scale');
+        if (scale !== undefined) ov.scale = scale;
+        const rotation = numProp(bodyNodes, 'rotation');
+        if (rotation !== undefined) ov.rotation = rotation;
+        const alpha = numProp(bodyNodes, 'alpha');
+        if (alpha !== undefined) ov.alpha = alpha;
+        const spacing = numProp(bodyNodes, 'spacing');
+        if (spacing !== undefined) ov.spacing = spacing;
+        const maxWidth = numProp(bodyNodes, 'maxWidth');
+        if (maxWidth !== undefined) ov.maxWidth = maxWidth;
+        const maxHeight = numProp(bodyNodes, 'maxHeight');
+        if (maxHeight !== undefined) ov.maxHeight = maxHeight;
+        const frame = numProp(bodyNodes, 'frame');
+        if (frame !== undefined) ov.frame = frame;
+        const fmt = strProp(bodyNodes, 'format');
+        if (fmt !== undefined) ov.format = fmt;
+        const font = strProp(bodyNodes, 'font');
+        if (font !== undefined) ov.font = font;
+        const text = strProp(bodyNodes, 'text');
+        if (text !== undefined) ov.text = text;
+        const cp = strProp(bodyNodes, 'centerPosition');
+        if (cp !== undefined) ov.centerPosition = cp === 'yes';
+        const clip = strProp(bodyNodes, 'clipping');
+        if (clip !== undefined) ov.clipping = clip === 'yes';
+        const at = strProp(bodyNodes, 'alwaysTransparent');
+        if (at !== undefined) ov.alwaysTransparent = at === 'yes';
+
+        const quadSprite = strProp(bodyNodes, 'quadTextureSprite');
+        const spriteTypeAttr = strProp(bodyNodes, 'spriteType');
+        const spriteKey = quadSprite ?? spriteTypeAttr;
+        if (spriteKey !== undefined) {
+            const info = spriteIndex.get(spriteKey);
+            ov.spriteKey = spriteKey;
+            ov.spriteAttr = quadSprite ? 'quadTextureSprite' : 'spriteType';
+            if (info) {
+                ov.spriteTexture = info.texturefile;
+                ov.spriteDefType = info.spriteDefType;
+                ov.noOfFrames = info.noOfFrames;
+                ov.borderSize = info.borderSize;
+                if (info.horizontal !== undefined) ov.horizontal = info.horizontal;
+                if (ov.frame === undefined && info.default_frame !== undefined) ov.frame = info.default_frame;
+            }
+        }
+        rules.push(rule);
+    }
+    return rules.length > 0 ? rules : undefined;
 }
 
 function buildElement(type: string, nodes: PdxNode[], line: number, endLine: number, spriteIndex: Map<string, SpriteInfo>): GuiElement {
@@ -328,7 +459,10 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
     const normalizedType = normalizeTypeKey(type);
 
     const name = strProp(nodes, 'name') ?? '';
-    const position = getPos(nodes);
+    const posResult = getPos(nodes);
+    const position = { x: posResult.x, y: posResult.y };
+    const positionPercentX = posResult.percentX;
+    const positionPercentY = posResult.percentY;
     const sizeResult = getSize(nodes);
     const size = { width: sizeResult.width, height: sizeResult.height };
     // Only mark as explicitly sized (for hiding 0x0) when using width/height format
@@ -343,8 +477,10 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
     const clippingStr = strProp(nodes, 'clipping');
     const clipping = clippingStr === 'yes';
 
-    // Margin support
-    const margin = getMargin(nodes);
+    // Margin support（支持百分比留白）
+    const { margin, marginPercent } = getMargin(nodes);
+    // `.gui` 控件级文本内边距（与 `.gfx` 九宫格 borderSize 区分）
+    const textBorderSize = getTextBorderSize(nodes);
 
     // Spacing for OverlappingElementsBoxType and lists
     const spacingVal = numProp(nodes, 'spacing');
@@ -352,6 +488,8 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
 
     // SlotSize for gridBoxType
     const slotSize = getSlotSize(nodes);
+    // 分辨率条件覆写规则（if_resolution / if_scaled_resolution）
+    const resolutionRules = extractResolutionRules(nodes, spriteIndex);
 
     // Sprite reference — track which attribute was used
     // spriteType attr: fixed size = natural image × scale (size property IGNORED)
@@ -388,7 +526,8 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
         'quadTextureSprite', 'spriteType', 'text', 'font', 'format',
         'maxWidth', 'maxHeight', 'background', 'backGround',
         'scale', 'rotation', 'alpha', 'centerPosition',
-        'margin', 'spacing', 'slotSize',
+        'margin', 'spacing', 'slotSize', 'borderSize', 'bordersize',
+        'if_resolution', 'if_scaled_resolution',
         ...GUI_ELEMENT_TYPES,
     ]);
     const properties: Record<string, unknown> = {};
@@ -406,11 +545,13 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
     if (spriteInfo?.horizontal !== undefined && properties['horizontal'] === undefined) {
         properties['horizontal'] = spriteInfo.horizontal;
     }
-    // Also record compound property lines (position, size blocks)
-    const posNode = nodes.find(n => n.key === 'position' && n.children);
+    // Also record compound property lines (position, size, borderSize blocks)
+    const posNode = nodes.find(n => n.key.toLowerCase() === 'position' && n.children);
     if (posNode) propertyLines['position'] = posNode.line;
-    const sizeNode = nodes.find(n => n.key === 'size' && n.children);
+    const sizeNode = nodes.find(n => n.key.toLowerCase() === 'size' && n.children);
     if (sizeNode) propertyLines['size'] = sizeNode.line;
+    const bsNode = nodes.find(n => n.key.toLowerCase() === 'bordersize' && n.children);
+    if (bsNode) propertyLines['borderSize'] = bsNode.line;
 
     // Children
     const children: GuiElement[] = [];
@@ -422,11 +563,14 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
             const bgSprite = strProp(n.children, 'quadTextureSprite') ?? strProp(n.children, 'spriteType');
             const bgSpriteInfo = bgSprite ? spriteIndex.get(bgSprite) : undefined;
             const bgFrame = numProp(n.children, 'frame');
-            const bgPos = getPos(n.children);
+            const bgPosResult = getPos(n.children);
+            const bgPos = { x: bgPosResult.x, y: bgPosResult.y };
             children.push({
                 type: 'background',
                 name: strProp(n.children, 'name') ?? 'bg',
                 position: bgPos,
+                ...(bgPosResult.percentX ? { positionPercentX: true } : {}),
+                ...(bgPosResult.percentY ? { positionPercentY: true } : {}),
                 size: { width: 0, height: 0 }, // fill parent
                 spriteKey: bgSprite,
                 spriteTexture: bgSpriteInfo?.texturefile,
@@ -435,7 +579,7 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
                 borderSize: bgSpriteInfo?.borderSize,
                 frame: bgFrame,
                 children: [],
-                properties: {},
+                properties: bgSpriteInfo?.horizontal !== undefined ? { horizontal: bgSpriteInfo.horizontal } : {},
                 line: n.line,
                 endLine: n.endLine ?? n.line,
                 propertyLines: {},
@@ -447,8 +591,10 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
     for (const n of nodes) {
         if (GUI_ELEMENT_TYPES.has(n.key) && n.children) {
             children.push(buildElement(n.key, n.children, n.line, n.endLine ?? n.line, spriteIndex));
-        } else if (n.children && !['background', 'backGround', 'position', 'size', 'margin', 'slotSize'].includes(n.key)) {
+        } else if (n.children && !['background', 'backGround', 'position', 'size', 'margin', 'slotSize', 'borderSize', 'bordersize', 'if_resolution', 'if_scaled_resolution'].includes(n.key)) {
             // Check if the key is a GUI element type with different casing
+            const lowerKey = n.key.toLowerCase();
+            if (['if_resolution', 'if_scaled_resolution', 'bordersize', 'margin', 'slotsize', 'position', 'size'].includes(lowerKey)) continue;
             const normalized = normalizeTypeKey(n.key);
             if (GUI_ELEMENT_TYPES.has(normalized) || normalized !== n.key) {
                 children.push(buildElement(normalized, n.children, n.line, n.endLine ?? n.line, spriteIndex));
@@ -457,12 +603,19 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
     }
 
     return {
-        type: normalizedType, name, position, size, sizeExplicit, sizeUsesXY, percentWidth, percentHeight,
+        type: normalizedType, name, position,
+        ...(positionPercentX ? { positionPercentX } : {}),
+        ...(positionPercentY ? { positionPercentY } : {}),
+        size, sizeExplicit, sizeUsesXY, percentWidth, percentHeight,
         orientation, origo, clipping, alwaysTransparent,
         spriteKey, spriteAttr, spriteTexture, spriteDefType, noOfFrames, frame, text, font, format,
         maxWidth, maxHeight, scale, rotation, alpha, centerPosition,
         borderSize: spriteInfo?.borderSize,
-        margin, spacing, slotSize,
+        ...(textBorderSize ? { textBorderSize } : {}),
+        margin,
+        ...(marginPercent ? { marginPercent } : {}),
+        spacing, slotSize,
+        ...(resolutionRules ? { resolutionRules } : {}),
         children, properties, line, endLine, propertyLines,
     };
 }
