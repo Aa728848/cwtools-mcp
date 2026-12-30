@@ -177,6 +177,26 @@ function skipBlock(ctx: ParseCtx): void {
     }
 }
 
+/** Skip a complete value after its '='; values may be scalar, `{ ... }`, or `identifier { ... }` (e.g. `hsv { ... }`). */
+function skipValue(ctx: ParseCtx): void {
+    let next = peek(ctx);
+    if (next?.value === '=') {
+        advance(ctx);
+        next = peek(ctx);
+    }
+    if (!next) return;
+    if (next.value === '{') {
+        advance(ctx);
+        skipBlock(ctx);
+        return;
+    }
+    advance(ctx);
+    if (peek(ctx)?.value === '{') {
+        advance(ctx);
+        skipBlock(ctx);
+    }
+}
+
 function parseNumber(ctx: ParseCtx): number {
     const t = advance(ctx);
     if (!t) return 0;
@@ -214,9 +234,7 @@ function parseLocatorBlock(ctx: ParseCtx, stateName?: string): LocatorOverride {
             case 'parent_joint': loc.parentJoint = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'scale': loc.scale = parseNumber(ctx); break;
             default: {
-                const next = peek(ctx);
-                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
-                else advance(ctx);
+                skipValue(ctx);
             }
         }
     }
@@ -242,9 +260,7 @@ function parseMeshSettingBlock(ctx: ParseCtx): MeshSettingOverride {
             case 'texture_wpo': ms.textureWpo = advance(ctx)!.value.replace(/"/g, ''); break;
             case 'shader': ms.shader = advance(ctx)!.value.replace(/"/g, ''); break;
             default: {
-                const next = peek(ctx);
-                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
-                else advance(ctx);
+                skipValue(ctx);
             }
         }
     }
@@ -277,9 +293,7 @@ function parseStateEventBlock(ctx: ParseCtx, kind: StateParticleEvent['kind']): 
             case 'trigger_once': event.triggerOnce = parseYesNo(ctx); break;
             case 'use_parent_nodes': event.useParentNodes = parseYesNo(ctx); break;
             default: {
-                const next = peek(ctx);
-                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
-                else advance(ctx);
+                skipValue(ctx);
             }
         }
     }
@@ -335,9 +349,7 @@ function parseChanceBlock(ctx: ParseCtx, state: StateDefinition): void {
         } else if (key === 'default') {
             state.chanceDefault = parseNumber(ctx);
         } else {
-            const next = peek(ctx);
-            if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
-            else advance(ctx);
+            skipValue(ctx);
         }
     }
     if (peek(ctx)?.value === '}') advance(ctx);
@@ -376,9 +388,7 @@ function parseStateBlock(ctx: ParseCtx): StateDefinition {
                 break;
             }
             default: {
-                const next = peek(ctx);
-                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
-                else advance(ctx);
+                skipValue(ctx);
             }
         }
     }
@@ -428,9 +438,7 @@ function parseAnimationBlock(ctx: ParseCtx): { id: string; type: string } {
                 anim.type = advance(ctx)!.value.replace(/"/g, '');
                 break;
             default: {
-                const next = peek(ctx);
-                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
-                else advance(ctx);
+                skipValue(ctx);
             }
         }
     }
@@ -458,9 +466,7 @@ function parseGameDataBlock(ctx: ParseCtx): EntityGameData {
             case 'wpo_animation_big_scale': data.wpoAnimationBigScale = parseNumber(ctx); break;
             case 'wpo_animation_offset_strength': data.wpoAnimationOffsetStrength = parseNumber(ctx); break;
             default: {
-                const next = peek(ctx);
-                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
-                else advance(ctx);
+                skipValue(ctx);
             }
         }
     }
@@ -501,9 +507,7 @@ function parseEntityBlock(ctx: ParseCtx, filePath: string): EntityDefinition {
                 break;
             }
             default: {
-                const next = peek(ctx);
-                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
-                else advance(ctx);
+                skipValue(ctx);
             }
         }
     }
@@ -538,9 +542,7 @@ function parsePdxMeshBlock(ctx: ParseCtx): MeshDefinition {
                 break;
             }
             default: {
-                const next = peek(ctx);
-                if (next?.value === '{') { advance(ctx); skipBlock(ctx); }
-                else advance(ctx);
+                skipValue(ctx);
             }
         }
     }
