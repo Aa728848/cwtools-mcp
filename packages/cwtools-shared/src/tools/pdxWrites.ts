@@ -7,11 +7,10 @@ import { throwIfAborted } from '../host/lsp';
 import { isPathInsideOrEqual, normalizeWorkspaceRoot } from '../safety/paths';
 import { ensureToolWriteAllowed } from '../safety/writes';
 import type { SharedToolResult } from './schema';
-import { buildTypedPdxCandidate, type TypedPdxCandidate } from './pdxWriteCore';
 
 /**
- * Transport-neutral typed PDXScript writes plus the candidate transaction that
- * serialises them, so the MCP server and the VS Code agent share one contract.
+ * Transport-neutral candidate transactions used by the bounded domain editors,
+ * so the MCP server and the VS Code agent share one contract.
  *
  * A candidate is built in memory, staged in a transaction, validated against the
  * host language server, and only then committed; every commit is lock-serialised
@@ -29,14 +28,6 @@ export interface CandidateTransactionArgs {
   validationPassed?: boolean;
 }
 
-export interface TypedPdxWriteResult {
-  success: boolean;
-  mode: 'preview' | 'stage';
-  transactionId?: string;
-  candidate?: TypedPdxCandidate;
-  message?: string;
-  error?: string;
-}
 
 export interface OverlayValidationFile {
   uri: string;
@@ -581,86 +572,9 @@ async function validateOverlayOnHost(
   };
 }
 
-// ─── typed_pdx_write ───────────────────────────────────────────────────────
 
-export const TYPED_PDX_WRITE_FIELDS = ['filePath', 'operation', 'expectedHash', 'mode', 'transactionId'] as const;
 
-export async function typedPdxWriteWithHost(
-  host: HostServices,
-  args: Record<string, unknown>,
-  context?: DomainWriteContext,
-): Promise<SharedToolResult<TypedPdxWriteResult>> {
-  const denied = ensureToolWriteAllowed(host, 'typed_pdx_write');
-  if (denied) return denied as SharedToolResult<TypedPdxWriteResult>;
-  throwIfAborted(context?.signal);
-  const extra = Object.keys(args).filter(key => !(TYPED_PDX_WRITE_FIELDS as readonly string[]).includes(key));
-  if (extra.length > 0) return invalidArguments('typed_pdx_write contains unsupported field(s): ' + extra.join(', ')) as SharedToolResult<TypedPdxWriteResult>;
-  const operation = asRecordValue(args.operation);
-  if (Object.keys(operation).length === 0) return invalidArguments('typed_pdx_write requires an operation record.') as SharedToolResult<TypedPdxWriteResult>;
-  const mode = args.mode === undefined ? 'preview' : args.mode;
-  if (mode !== 'preview' && mode !== 'stage') return invalidArguments('mode must be "preview" or "stage".') as SharedToolResult<TypedPdxWriteResult>;
-  if (args.expectedHash !== undefined && (typeof args.expectedHash !== 'string' || !/^[a-f0-9]{64}$/i.test(args.expectedHash))) {
-    return invalidArguments('expectedHash must be a SHA-256 hex digest.') as SharedToolResult<TypedPdxWriteResult>;
-  }
-  const resolution = resolveInsideWorkspace(host, args.filePath);
-  if (!resolution.ok) return failure('outside_workspace', resolution.message) as SharedToolResult<TypedPdxWriteResult>;
-  if (!resolution.resolvedPath.toLowerCase().endsWith('.txt')) {
-    return invalidArguments('typed_pdx_write only supports .txt files.') as SharedToolResult<TypedPdxWriteResult>;
-  }
-
-  let text: string;
-  try {
-    const read = await host.filesystem.readTextFile(resolution.resolvedPath);
-    if (!read.exists) {
-      // The operation vocabulary edits an existing document; it never invents one.
-      return failure('file_not_found', 'typed_pdx_write edits an existing .txt file and never creates one: ' + resolution.relativePath) as SharedToolResult<TypedPdxWriteResult>;
-    }
-    if (read.content.length > MAX_FILE_CHARS) return failure('file_oversized', 'File exceeds the ' + MAX_FILE_CHARS + ' character bound.') as SharedToolResult<TypedPdxWriteResult>;
-    text = read.content.charCodeAt(0) === 0xfeff ? read.content.slice(1) : read.content;
-  } catch (error) {
-    return failure('read_failed', errorText(error)) as SharedToolResult<TypedPdxWriteResult>;
-  }
-
-  let candidate: TypedPdxCandidate;
-  try {
-    candidate = buildTypedPdxCandidate(
-      resolution.resolvedPath,
-      text,
-      operation,
-      typeof args.expectedHash === 'string' ? args.expectedHash : undefined,
-    );
-  } catch (error) {
-    return invalidArguments(errorText(error)) as SharedToolResult<TypedPdxWriteResult>;
-  }
-
-  if (mode === 'preview') {
-    return success<TypedPdxWriteResult>({ success: true, mode: 'preview', candidate }) as SharedToolResult<TypedPdxWriteResult>;
-  }
-
-  const transaction = activeTransaction(host);
-  if (!transaction) {
-    return failure('transaction_inactive', 'Candidate transaction is not active; call candidate_transaction with action "begin" first.') as SharedToolResult<TypedPdxWriteResult>;
-  }
-  if (typeof args.transactionId !== 'string' || args.transactionId !== transaction.id) {
-    return failure('transaction_mismatch', 'transactionId does not match the active candidate transaction (' + (transaction.id ?? 'none') + ').') as SharedToolResult<TypedPdxWriteResult>;
-  }
-  if (!transaction.canValidate) {
-    return failure('transaction_inactive', 'Candidate transaction is not active.') as SharedToolResult<TypedPdxWriteResult>;
-  }
-  try {
-    transaction.stage(resolution.resolvedPath, candidate.content, candidate.beforeHash);
-  } catch (error) {
-    return failure('stage_failed', errorText(error)) as SharedToolResult<TypedPdxWriteResult>;
-  }
-  return success<TypedPdxWriteResult>({
-    success: true,
-    mode: 'stage',
-    transactionId: transaction.id,
-    candidate,
-    message: candidate.summary,
-  }) as SharedToolResult<TypedPdxWriteResult>;
-}
-// ─── candidate_transaction ─────────────────────────────────────────────────
+// ─── internal editor candidate transactions ────────────────────────────────
 
 export const CANDIDATE_TRANSACTION_FIELDS = ['action', 'transactionId', 'validationPassed'] as const;
 
@@ -676,7 +590,7 @@ export interface TextCandidateStage {
 /** Internal editor staging over the same bounded candidate transaction and commit locks. */
 export function stageTextCandidateWithHost(
   host: HostServices, filePath: string, content: string, baseHash: string | undefined,
-  authorizationTool: 'candidate_transaction' | 'gui_draft' | 'ship_design_draft' | 'static_galaxy_draft' = 'candidate_transaction',
+  authorizationTool: 'gui_draft' | 'ship_design_draft' | 'static_galaxy_draft',
 ): TextCandidateStage {
   const denied = ensureToolWriteAllowed(host, authorizationTool);
   if (denied) throw new Error(denied.error?.message ?? 'Editor candidate writes are not allowed.');
@@ -696,14 +610,14 @@ export function textCandidateWithHost(host: HostServices, filePath: string): Tex
 export async function candidateTransactionWithHost(
   host: HostServices,
   args: Record<string, unknown>,
-  context?: DomainWriteContext,
-  authorizationTool: 'candidate_transaction' | 'gui_draft' | 'ship_design_draft' | 'static_galaxy_draft' = 'candidate_transaction',
+  context: DomainWriteContext | undefined,
+  authorizationTool: 'gui_draft' | 'ship_design_draft' | 'static_galaxy_draft',
 ): Promise<SharedToolResult<CandidateTransactionResult>> {
   const denied = ensureToolWriteAllowed(host, authorizationTool);
   if (denied) return denied as SharedToolResult<CandidateTransactionResult>;
   throwIfAborted(context?.signal);
   const extra = Object.keys(args).filter(key => !(CANDIDATE_TRANSACTION_FIELDS as readonly string[]).includes(key));
-  if (extra.length > 0) return invalidArguments('candidate_transaction contains unsupported field(s): ' + extra.join(', ')) as SharedToolResult<CandidateTransactionResult>;
+  if (extra.length > 0) return invalidArguments('Candidate transaction contains unsupported field(s): ' + extra.join(', ')) as SharedToolResult<CandidateTransactionResult>;
   const action = args.action;
   if (action !== 'begin' && action !== 'status' && action !== 'validate' && action !== 'commit' && action !== 'discard') {
     return invalidArguments('action must be one of begin, status, validate, commit, discard.') as SharedToolResult<CandidateTransactionResult>;
@@ -739,7 +653,7 @@ export async function candidateTransactionWithHost(
     if (action === 'status' || action === 'discard') {
       return result({ ...stateShape(), success: action === 'status' }, action === 'status');
     }
-    return failure('transaction_inactive', 'No active candidate transaction; call candidate_transaction with action "begin" first.') as SharedToolResult<CandidateTransactionResult>;
+    return failure('transaction_inactive', 'No active candidate transaction; begin a new draft before continuing.') as SharedToolResult<CandidateTransactionResult>;
   }
 
   if (typeof args.transactionId === 'string' && args.transactionId !== transaction.id) {

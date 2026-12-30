@@ -10,7 +10,7 @@ const ACTIONS = ['begin', 'apply', 'validate', 'commit', 'discard', 'status'];
 
 // Guard the catalog wiring that turns the shared ship/static-galaxy write-back
 // helpers into first-class, independently-granted tools. The behavior-level
-// grant semantics (draft grant present, candidate_transaction absent) live in
+// grant semantics (draft grant present, other write grants absent) live in
 // shipGalaxyEditors.test.ts.
 describe('ship/static galaxy draft tool surface', () => {
   it('registers both draft tools as write tools in catalog order', () => {

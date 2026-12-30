@@ -192,7 +192,7 @@ export function helpText(): string {
     '                      rules the installed VS Code extension pulled into globalStorage are used.',
     '',
     'Domain writes:',
-    '  (default)           Six whitelisted domain-write tools are enabled in bridge and standalone modes.',
+    '  (default)           Four whitelisted domain-write tools are enabled in bridge and standalone modes.',
     '  --enable-writes     Compatibility alias; writes are already enabled by default.',
     '  --allow-domain-writes  Equivalent compatibility alias. No CLI read-only switch is provided.',
     '  --allow-tool <name> Restrict standalone write tools to an explicit allowlist.',

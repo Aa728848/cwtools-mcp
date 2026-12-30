@@ -47,8 +47,6 @@ export const MCP_WRITE_TOOL_NAMES = [
   'ship_design_draft',
   'static_galaxy_draft',
   'write_localisation',
-  'typed_pdx_write',
-  'candidate_transaction',
   'initialize_project',
 ] as const;
 

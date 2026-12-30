@@ -154,10 +154,10 @@ describe('tools/shipGalaxyDraft candidate write-back', () => {
     expect(fs.readFileSync(file, 'utf8')).to.equal(galaxySource);
   });
 
-  it('requires the tool-specific grant: candidate_transaction alone is not enough', async () => {
-    // Only candidate_transaction is on the allowlist: a draft write must still be denied.
+  it('requires the tool-specific grant: another write tool is not enough', async () => {
+    // A different domain write is on the allowlist: neither draft write may proceed.
     const host = hostFor(root);
-    (host as { allowedWriteTools?: ReadonlySet<string> }).allowedWriteTools = new Set(['candidate_transaction']);
+    (host as { allowedWriteTools?: ReadonlySet<string> }).allowedWriteTools = new Set(['write_localisation']);
     const ship = path.join(root, 'designs.txt');
     fs.writeFileSync(ship, shipSource, 'utf8');
     const deniedShip = await shipDesignDraftWithHost(host, { action: 'begin', filePath: 'designs.txt' });

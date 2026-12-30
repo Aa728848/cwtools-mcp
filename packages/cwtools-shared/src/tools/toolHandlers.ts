@@ -13,7 +13,7 @@ import { extractArchetypeWithHost, instantiateArchetypeWithHost } from './archet
 import { findAssetCandidatesWithHost, findScopeBridgeWithHost, getIgnoredDiagnosticsWithHost, queryInterfaceKnowledgeWithHost, verifyPdxIdentifierWithHost } from './domainTools';
 import { writeLocalisationWithHost } from '../safety/localisation';
 import { getPdxBlockWithHost } from './pdxBlock';
-import { candidateTransactionWithHost, toFileUri, typedPdxWriteWithHost } from './pdxWrites';
+import { toFileUri } from './pdxWrites';
 import { guiDraftWithHost } from './guiDraft';
 import { shipDesignDraftWithHost, staticGalaxyDraftWithHost } from './shipGalaxyDraft';
 import { executeTargetingWeightQuery } from './targetingWeights';
@@ -559,16 +559,12 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
       return ideResult('cwtools-ide-host', await host.ide.captureGuiPreview(args, context));
     }
 
-    case 'typed_pdx_write':
-      return typedPdxWriteWithHost(host, args, context);
     case 'gui_draft':
       return await guiDraftWithHost(host, args, { signal: context?.signal });
     case 'ship_design_draft':
       return await shipDesignDraftWithHost(host, args, { signal: context?.signal });
     case 'static_galaxy_draft':
       return await staticGalaxyDraftWithHost(host, args, { signal: context?.signal });
-    case 'candidate_transaction':
-      return candidateTransactionWithHost(host, args, context);
 
     default:
       return {

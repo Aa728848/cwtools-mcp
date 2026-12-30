@@ -11,8 +11,6 @@ export interface ToolSurfaceOptions {
 
 const TOOL_CAPABILITY_REQUIREMENTS: Readonly<Record<string, CwtoolsHostCapability>> = {
   initialize_project: 'project_init',
-  typed_pdx_write: 'domain_writes',
-  candidate_transaction: 'domain_writes',
   extract_archetype_slots: 'archetypes',
   instantiate_archetype: 'archetypes',
   get_ignored_diagnostics: 'diagnostic_settings',

@@ -3,7 +3,9 @@ import { toolDenied, type SharedToolResult } from '../tools/schema';
 import { isMcpWriteToolName } from '../tools/names';
 
 export function ensureToolWriteAllowed(host: HostServices, toolName: string): SharedToolResult | null {
-  if (!isMcpWriteToolName(toolName)) return null;
+  if (!isMcpWriteToolName(toolName)) {
+    return toolDenied('unknown_write_tool', `${toolName} is not a published write tool.`);
+  }
 
   if (host.readonlyMode) {
     return toolDenied('read_only', `${toolName} is disabled because the MCP server is running in read-only mode.`);
