@@ -101,9 +101,9 @@ calls fail with `tool_not_available_in_cwt_only`; skill resources remain availab
 
 ### Bundled Skills
 
-The npm package carries three Stellaris authoring skills:
-`stellaris-inline-script-templating`, `stellaris-parameter-patterns`, and
-`stellaris-expression-patterns`. Clients that support MCP resources can read
+The npm package carries four Stellaris authoring skills:
+`stellaris-inline-script-templating`, `stellaris-parameter-patterns`,
+`stellaris-expression-patterns`, and `stellaris-interface-editing`. Clients that support MCP resources can read
 `cwtools://skills/catalog` for the names and descriptions, then read only a relevant
 `cwtools://skills/<name>` body on demand. Skill bodies are not inserted into the tool
 list or startup instructions.

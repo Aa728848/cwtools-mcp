@@ -849,9 +849,10 @@ export function serializeProperty(key: string, value: unknown): string {
     if (typeof value === 'boolean') {
         return `${key} = ${value ? 'yes' : 'no'}`;
     }
-    // String: quote if contains spaces or special chars, otherwise bare
-    const str = String(value);
-    if (/\s/.test(str) || str.length === 0) {
+    // String: escape PDX quotes/backslashes and quote when whitespace or empty.
+    const raw = String(value);
+    const str = raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+    if (/\s/.test(raw) || /["\\]/.test(raw) || str.length === 0) {
         return `${key} = "${str}"`;
     }
     return `${key} = ${str}`;

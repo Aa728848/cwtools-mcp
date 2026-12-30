@@ -436,7 +436,7 @@ export const GENERATED_MCP_TOOLS = [
   ),
   defineTool(
     "query_interface_knowledge",
-    "Query the bundled, curated Stellaris Interface modding knowledge pack. Use this before planning or editing .gui/.gfx/custom_gui work, interpreting extreme coordinates, choosing button types, or tracing button effects. Returns crash-risk engine constraints on preserving named controls off-canvas plus focused reference entries and source revision metadata. Current project, vanilla, CWT/LSP, and diagnostics remain required for exact identifiers and legality.",
+    "Query the built-in, source-reviewed Stellaris 4.6 Interface knowledge pack. Use this before planning or editing .gui/.gfx/custom_gui work, interpreting layout, resolution, sizing or scrollbar rules, choosing button types, or checking what this repository's parser and preview actually support. Returns risk-ranked entries with decompiled engine references, vanilla Interface corpus examples, parser/preview status and explicit runtime gaps. The old Wiki snapshot is not bundled. Current project, vanilla, CWT/LSP and diagnostics remain required for exact identifiers and legality.",
     {
       type: "object",
       properties: {
@@ -446,10 +446,17 @@ export const GENERATED_MCP_TOOLS = [
             "overview",
             "gui_files",
             "gfx_files",
+            "controls",
+            "coordinates",
+            "layout",
+            "resolution_conditions",
+            "sizes",
+            "sprites",
+            "scrollbars",
             "buttons_and_effects",
+            "text_rendering",
             "custom_windows",
             "off_canvas_hiding",
-            "layout",
             "debugging",
             "all"
           ],
@@ -1208,7 +1215,7 @@ export const GENERATED_MCP_TOOLS = [
   ),
   defineTool(
     "gui_draft",
-    "Edit one .gui element through a bounded shared candidate. begin returns element line identities; update changes position/size only after AST revalidation; validate/commit reuse overlay diagnostics, hashes, locks and rollback; discard/status never write. Requires explicit gui_draft write grant.",
+    "Edit one .gui element through a bounded shared candidate. begin returns element line identities; update changes position/size plus a whitelist of scalar GUI properties after AST revalidation; validate/commit reuse overlay diagnostics, hashes, locks and rollback; discard/status never write. Resolution blocks, layout containers and arbitrary child insertion/deletion require a broader transactional writer. Requires explicit gui_draft write grant.",
     {
       type: "object",
       properties: {
@@ -1220,6 +1227,16 @@ export const GENERATED_MCP_TOOLS = [
         y: { type: "number" },
         width: { type: "number", minimum: 0 },
         height: { type: "number", minimum: 0 },
+        properties: {
+          type: "object",
+          description: "Whitelisted scalar properties: orientation, origo, centerPosition, scale, rotation, alpha, clipping, alwaysTransparent, text, font, format, maxWidth, maxHeight, vertical_alignment, text_color_code, buttonText, spriteType, quadTextureSprite, frame, horizontal.",
+          additionalProperties: { anyOf: [{ type: "string" }, { type: "number" }, { type: "boolean" }] },
+        },
+        removeProperties: {
+          type: "array",
+          description: "Whitelisted scalar property names to remove so the engine default can apply.",
+          items: { type: "string" },
+        },
         validationPassed: { type: "boolean" }
       },
       required: ["action"],

@@ -2,10 +2,17 @@ export type InterfaceKnowledgeTopic =
     | 'overview'
     | 'gui_files'
     | 'gfx_files'
+    | 'controls'
+    | 'coordinates'
+    | 'layout'
+    | 'resolution_conditions'
+    | 'sizes'
+    | 'sprites'
+    | 'scrollbars'
     | 'buttons_and_effects'
+    | 'text_rendering'
     | 'custom_windows'
     | 'off_canvas_hiding'
-    | 'layout'
     | 'debugging'
     | 'all';
 
@@ -16,134 +23,395 @@ export interface InterfaceKnowledgeQuery {
     limit?: number;
 }
 
+export type InterfaceImplementationStatus = 'supported' | 'partial' | 'workflow_only';
+
 interface InterfaceKnowledgeEntry {
     id: string;
     topics: readonly InterfaceKnowledgeTopic[];
+    elementTypes: readonly string[];
     title: string;
     summary: string;
     safePatterns: readonly string[];
     unsafePatterns: readonly string[];
     keywords: readonly string[];
     riskLevel: 'reference' | 'engine_constraint' | 'crash_risk';
-    sourceSection: string;
+    evidence: {
+        engine: readonly string[];
+        vanilla: readonly string[];
+        repository: readonly string[];
+    };
+    implementation: {
+        status: InterfaceImplementationStatus;
+        notes: string;
+    };
 }
 
+export const INTERFACE_KNOWLEDGE_VERSION = 2;
+
+// Rebuilt from the 4.6 decompilation, the installed 4.6.2 vanilla Interface
+// corpus (181 .gui and 132 .gfx files), and this repository's parser/preview.
+// The old Wiki revision 106757 snapshot is intentionally no longer bundled.
 const SOURCE = {
-    title: 'Interface modding - Stellaris Wiki',
-    canonicalUrl: 'https://stellaris.paradoxwikis.com/Interface_modding',
-    revisionUrl: 'https://stellaris.paradoxwikis.com/index.php?title=Interface_modding&oldid=106757',
-    revisionId: 106757,
-    license: 'CC BY-SA 3.0',
-    retrieval: 'bundled_curated_snapshot',
+    gameVersion: '4.6.2',
+    engineSource: 'Stellaris 4.6 decompiled source (stellaris_4.6_source.cpp)',
+    vanillaCorpus: {
+        root: 'interface/',
+        guiFiles: 181,
+        gfxFiles: 132,
+    },
+    repositoryEvidence: [
+        'packages/cwtools-shared/src/editors/guiParser.ts',
+        'client/webview/guiLayout.ts',
+        'client/webview/guiPreview.ts',
+        'client/webview/guiVisuals.ts',
+    ],
+    evidencePolicy: 'Engine symbols and current repository/vanilla behavior take precedence. No stale wiki snapshot is embedded.',
 } as const;
 
 const ENTRIES: readonly InterfaceKnowledgeEntry[] = [
     {
         id: 'preserve_engine_bound_controls',
-        topics: ['off_canvas_hiding', 'custom_windows', 'layout'],
+        topics: ['controls', 'custom_windows', 'off_canvas_hiding', 'layout'],
+        elementTypes: ['containerWindowType', 'windowType', 'buttonType', 'effectButtonType', 'instantTextBoxType'],
         title: 'Preserve engine-bound controls outside the visible canvas',
-        summary: 'Existing named GUI instances may be looked up by hardcoded engine logic. Keep their type, name, parent hierarchy, and block present even when the control is not displayed.',
+        summary: 'Named controls can be addressed by hard-coded engine code. Keep their type, name, parent hierarchy and block present even when they are hidden off-canvas.',
         safePatterns: [
-            'Move the unused control far outside the visible canvas, for example position = { x = -9999 y = -9999 }.',
-            'Preserve established project constants such as @invisible_position instead of normalizing their large values.',
-            'Treat coordinates with an absolute component above 5000 as intentional off-canvas compatibility markers unless current vanilla evidence proves otherwise.',
+            'Keep the original control and move it far outside the visible frame when it must not show, matching vanilla practice such as x = -9999.',
+            'Preserve established project constants and large negative or positive coordinates instead of normalizing them.',
+            'Keep the control in its original parent unless the engine contract is understood and tested.',
         ],
         unsafePatterns: [
-            'Deleting a named vanilla/custom_gui control because it is invisible or appears unused.',
-            'Renaming or reparenting an off-canvas control during cleanup.',
-            'Clamping, normalizing, auto-arranging, or pulling extreme coordinates back into the visible canvas.',
+            'Deleting or renaming an apparently unused named control.',
+            'Clamping every coordinate above 5000 or auto-arranging controls as cleanup.',
+            'Moving an engine-bound control to another parent because the new hierarchy looks cleaner.',
         ],
-        keywords: ['off canvas', 'offscreen', 'hidden', 'delete', 'crash', 'ctd', 'invisible_position', 'position'],
+        keywords: ['off canvas', 'off-cavas', 'engine bound', 'named control', 'invisible', 'compatibility', 'remove', 'rename'],
         riskLevel: 'crash_risk',
-        sourceSection: 'Custom Windows / Clearing',
-    },
-    {
-        id: 'button_effect_relationship',
-        topics: ['buttons_and_effects'],
-        title: 'Choose button types according to their engine and script relationship',
-        summary: 'buttonType actions are generally hardcoded. effectButtonType is the mod-facing button form whose effect property can reference /common/button_effects/ and participate in custom GUI behavior.',
-        safePatterns: [
-            'Use effectButtonType when a custom UI action must call a verified button effect.',
-            'Resolve the effect identifier in current project or vanilla /common/button_effects/ before writing it.',
-            'Preserve hardcoded button names when modifying an existing vanilla window.',
-        ],
-        unsafePatterns: [
-            'Assuming a newly created buttonType gains behavior from its visual name or sprite.',
-            'Inventing an effect identifier without checking project and vanilla definitions.',
-            'Renaming an existing button without tracing its engine or script callers.',
-        ],
-        keywords: ['buttonType', 'effectButtonType', 'effect', 'button_effects', 'custom_gui', 'scripted_gui'],
-        riskLevel: 'engine_constraint',
-        sourceSection: 'Modifying GUI / buttonType / effectButtonType',
+        evidence: {
+            engine: ['Hard-coded interface lookup uses stable control names and object types.'],
+            vanilla: ['interface/eventwindow.gui', 'interface/diplomacy_event_view.gui'],
+            repository: ['guiLayout.ts: isOffCanvasElement', 'guiPreview.ts: static structure preview'],
+        },
+        implementation: {
+            status: 'partial',
+            notes: 'Parser keeps off-canvas blocks and preview renders them as ordinary elements. No engine lookup simulation exists; gui_draft can move one element but does not enforce contract preservation.',
+        },
     },
     {
         id: 'custom_window_contract',
-        topics: ['custom_windows', 'layout'],
-        title: 'Custom windows reuse engine-recognized GUI contracts',
-        summary: 'A diplomatic event custom_gui points to a specific containerWindowType. Required instances and expected structure must remain compatible with the engine-facing window contract.',
+        topics: ['custom_windows', 'buttons_and_effects'],
+        elementTypes: ['containerWindowType', 'windowType', 'effectButtonType'],
+        title: 'Preserve custom_gui and engine window contracts',
+        summary: 'Custom event windows and named vanilla views depend on expected control names, types and hierarchy. Static renaming or structural cleanup can look valid while breaking the runtime contract.',
         safePatterns: [
-            'Read the complete current vanilla container before modifying a custom_gui window.',
-            'Keep required child instances and hide unused visual parts off-canvas.',
-            'Preserve source order when the current template does not prove reordering is safe.',
+            'Edit the smallest property or child block needed for the target layout.',
+            'Keep existing engine-recognized names, parent relationships and mandatory base blocks.',
+            'Verify the current project and vanilla parent block before changing a custom window.',
         ],
         unsafePatterns: [
-            'Replacing the window with a visually equivalent but structurally different tree.',
-            'Deleting portrait, option, heading, background, or other inherited instances solely because the mod does not display them.',
+            'Treating a clean parse as proof that a custom_gui event window will bind correctly in game.',
+            'Bulk renaming controls or flattening nested containers to simplify layout.',
         ],
-        keywords: ['custom window', 'custom_gui', 'diplomatic', 'containerWindowType', 'hierarchy', 'instance'],
+        keywords: ['custom gui', 'custom_gui', 'event window', 'window contract', 'diplomacy', 'name', 'hierarchy', 'engine lookup'],
         riskLevel: 'crash_risk',
-        sourceSection: 'Custom Windows / Start / Clearing',
+        evidence: {
+            engine: ['Engine-bound windows and named controls use fixed object contracts.'],
+            vanilla: ['interface/eventwindow.gui', 'interface/diplomacy_event_view.gui', 'interface/eventwindow.gfx'],
+            repository: ['guiParser.ts: generic type parser', 'guiLayout.ts: hierarchy-aware positioning'],
+        },
+        implementation: {
+            status: 'partial',
+            notes: 'The parser preserves arbitrary named blocks and hierarchy, but does not emulate every custom_gui binding. Runtime binding remains an explicit verification gap.',
+        },
     },
     {
-        id: 'gui_and_gfx_roles',
-        topics: ['overview', 'gui_files', 'gfx_files'],
-        title: 'Separate GUI structure from GFX sprite libraries',
-        summary: '.gui files define interface structure and layout; .gfx files bind GFX identifiers to sprite and texture resources used by GUI elements.',
+        id: 'coordinate_anchor_model',
+        topics: ['coordinates', 'layout', 'controls'],
+        elementTypes: ['positionType', 'containerWindowType', 'windowType', 'buttonType', 'instantTextBoxType'],
+        title: 'Resolve positions through parent frame, orientation, origo and percentages',
+        summary: 'A child position is measured in the parent inner frame, then placed using the parent orientation anchor and the child origo. centerPosition selects the centered child origin. Percent coordinates scale with the corresponding parent dimension.',
         safePatterns: [
-            'Trace .gui spriteType or quadTextureSprite references to verified .gfx definitions.',
-            'Prefer new mod-owned .gfx library files over editing vanilla files directly.',
+            'Change position and size relative to the actual parent inner frame.',
+            'Keep orientation and origo when only moving an existing control.',
+            'Use percentage positions or sizes when the layout is intended to follow a variable parent size.',
         ],
         unsafePatterns: [
-            'Treating a GFX_* identifier as valid merely because a texture file exists.',
-            'Guessing sprite identifiers or changing .gui and .gfx independently.',
+            'Adding parent offsets and room coordinates together a second time.',
+            'Assuming every coordinate is relative to the screen or to the canvas instead of the immediate parent.',
         ],
-        keywords: ['guiTypes', '.gui', '.gfx', 'spriteType', 'quadTextureSprite', 'texturefile', 'sprite library'],
-        riskLevel: 'reference',
-        sourceSection: 'Getting Started / GUI Files / GFX Files',
-    },
-    {
-        id: 'layout_hierarchy',
-        topics: ['gui_files', 'layout'],
-        title: 'Interpret coordinates through the complete parent hierarchy',
-        summary: 'Positions, orientations, origo, margins, clipping, and sizes are interpreted relative to parent containers. A local coordinate is not meaningful without its containing window.',
-        safePatterns: [
-            'Read the complete parent containerWindowType before changing a child position.',
-            'Preserve orientation and origo until the active hierarchy has been inspected.',
-        ],
-        unsafePatterns: [
-            'Flattening or reparenting controls based only on their apparent preview position.',
-            'Auto-normalizing large coordinates without distinguishing visible layout from hidden engine instances.',
-        ],
-        keywords: ['containerWindowType', 'orientation', 'origo', 'position', 'size', 'margin', 'clipping'],
+        keywords: ['position', 'orientation', 'origo', 'centerPosition', 'anchor', 'percentage', 'parent', 'coordinate', 'rounding'],
         riskLevel: 'engine_constraint',
-        sourceSection: 'GUI Files / Element Attributes / containerWindowType',
+        evidence: {
+            engine: ['CGuiPosition::GetVector2', 'NPrivateHelper::CalculateOriginatedOrientedPosition'],
+            vanilla: ['interface/frontend.gui', 'interface/colonize_planet_view.gui'],
+            repository: ['guiParser.ts: getPos/getSize', 'guiLayout.ts: resolvePosition/computeTopLeft'],
+        },
+        implementation: {
+            status: 'supported',
+            notes: 'Parser and preview implement parent-relative positions, percentage flags, orientation anchors, origo and centerPosition. Complex nested template effects still depend on the resolved element hierarchy.',
+        },
     },
     {
-        id: 'interface_debugging',
-        topics: ['debugging'],
-        title: 'Use the game interface debugging loop',
-        summary: 'Stellaris provides targeted interface reload and inspection commands that shorten the edit-check cycle, but runtime checks remain necessary for engine-bound behavior.',
+        id: 'margin_inner_box',
+        topics: ['layout', 'coordinates', 'sizes'],
+        elementTypes: ['containerWindowType', 'windowType', 'scrollAreaType'],
+        title: 'Margin defines the child inner frame, not the container own rectangle',
+        summary: 'The container background occupies the full outer rectangle. Margin shrinks the b58 inner frame used to place descendants, so margin must not be added to the container own position or subtracted from its own background size.',
         safePatterns: [
-            'Use reload <file>.gui for GUI-only changes when supported.',
-            'Use reload texture all after texture changes and restart when texture resolution changes.',
-            'Use guibounds and debugtooltip to locate engine UI instances and their source files.',
+            'Use margin to reserve insets for child layout.',
+            'Raise child coordinates relative to the reduced inner frame.',
         ],
         unsafePatterns: [
-            'Treating a clean static parse as proof that a custom window will not crash.',
+            'Shifting the container itself by its margin.',
+            'Shrinking the background and treating that as the same feature as child insets.',
         ],
-        keywords: ['reload', 'reload texture all', 'guibounds', 'debugtooltip', 'console'],
+        keywords: ['margin', 'inner frame', 'b58', 'b50', 'container', 'padding', 'inset', 'background'],
+        riskLevel: 'engine_constraint',
+        evidence: {
+            engine: ['CContainerWindow inner frame b58 and outer rectangle b50', 'CResolutionCondition::ReadMember'],
+            vanilla: ['interface/colonize_planet_view.gui', 'interface/archaeology_view.gui'],
+            repository: ['guiLayout.ts: computeInnerBounds', 'guiPreview.ts: drawElement inner bounds'],
+        },
+        implementation: {
+            status: 'supported',
+            notes: 'The layout preview computes a separate inner rectangle and positions descendants against it while preserving the outer background.',
+        },
+    },
+    {
+        id: 'resolution_overrides',
+        topics: ['resolution_conditions', 'layout', 'coordinates', 'sizes'],
+        elementTypes: ['if_resolution', 'if_scaled_resolution'],
+        title: 'Apply resolution conditions to logical or scaled screen dimensions',
+        summary: 'if_resolution conditions test the logical screen width and height; if_scaled_resolution divides the screen dimensions by UI scale before checking min and max bounds. Matching branches can override position, size, margin, visibility-related and sprite properties.',
+        safePatterns: [
+            'Keep each override branch focused on the values that must differ by screen size.',
+            'Verify the resulting element after applying all matching branches.',
+            'Remember that scaled conditions use a different coordinate basis than unscaled conditions.',
+        ],
+        unsafePatterns: [
+            'Treating the branch block as a normal child element.',
+            'Assuming the editor screen size is the game logical size without checking UI scale.',
+        ],
+        keywords: ['if_resolution', 'if_scaled_resolution', 'min_width', 'max_width', 'min_height', 'max_height', 'resolution', 'ui scale', 'responsive'],
+        riskLevel: 'engine_constraint',
+        evidence: {
+            engine: ['CResolutionCondition::ReadMember', 'CGuiType::ReadMember'],
+            vanilla: ['interface/frontend.gui', 'interface/council_view.gui', 'interface/starbase_view.gui'],
+            repository: ['guiParser.ts: extractResolutionRules', 'guiLayout.ts: resolveElementForResolution'],
+        },
+        implementation: {
+            status: 'supported',
+            notes: 'The parser extracts resolution branches and the preview applies matching property overrides. The runtime viewport is approximated from the editor preview screen and UI scale.',
+        },
+    },
+    {
+        id: 'size_resolution_rules',
+        topics: ['sizes', 'layout', 'text_rendering', 'controls'],
+        elementTypes: ['instantTextBoxType', 'textboxType', 'editBoxType', 'iconType', 'buttonType', 'effectButtonType'],
+        title: 'Apply element-specific size rules instead of forcing one rectangle rule',
+        summary: 'Container and generic elements use explicit width/height or parser-compatible x/y size forms, including percentages and negative values that are relative to the parent. Instant text boxes use maxWidth/maxHeight instead of size. Icons use the sprite frame dimensions, while buttons honor an explicit positive size.',
+        safePatterns: [
+            'Inspect the actual element type before deciding which size fields matter.',
+            'Use maxWidth and maxHeight for instant text bounding boxes.',
+            'Keep sprite frame dimensions and borderSize in the GFX definition instead of compensating with arbitrary element sizes.',
+        ],
+        unsafePatterns: [
+            'Adding a size rectangle to every element and expecting text and icons to follow it literally.',
+            'Editing only size when the visible extent is controlled by a sprite frame, border or maximum text width.',
+        ],
+        keywords: ['size', 'width', 'height', 'x y size', 'maxWidth', 'maxHeight', 'icon', 'text box', 'button', 'negative size', 'percentage'],
+        riskLevel: 'engine_constraint',
+        evidence: {
+            engine: ['CInstantTextBoxType::ReadMember', 'CIconType::ReadMember', 'CButtonStandard'],
+            vanilla: ['interface/frontend.gui', 'interface/interface.gfx', 'interface/main.gfx'],
+            repository: ['guiParser.ts: getSize', 'guiLayout.ts: effectiveSize'],
+        },
+        implementation: {
+            status: 'partial',
+            notes: 'The parser distinguishes text, icon, button and container sizing cases. Font metrics and some engine-specific layout combinations remain approximations in the preview.',
+        },
+    },
+    {
+        id: 'grid_and_overlap_layouts',
+        topics: ['layout', 'controls'],
+        elementTypes: ['gridBoxType', 'OverlappingElementsBoxType'],
+        title: 'Use each container layout model for child placement',
+        summary: 'gridBoxType lays children into slots using slotSize and the grid dimensions. OverlappingElementsBoxType places children consecutively with spacing, direction and format alignment, compressing the step when the children exceed the box.',
+        safePatterns: [
+            'Keep child order stable when positions depend on layout order.',
+            'Set slotSize explicitly for grid layouts before tuning spacing.',
+        ],
+        unsafePatterns: [
+            'Positioning every child manually when the parent is a grid or overlapping box that already controls placement.',
+            'Assuming list spacing is measured in screen pixels without checking the engine layout mode.',
+        ],
+        keywords: ['gridBoxType', 'slotsize', 'slotSize', 'spacing', 'OverlappingElementsBoxType', 'format', 'center', 'right', 'compression'],
         riskLevel: 'reference',
-        sourceSection: 'Getting Started',
+        evidence: {
+            engine: ['CGridBoxBase::SetSlotSize', 'COverlappingElementsBox layout calculation'],
+            vanilla: ['interface/council_view.gui', 'interface/colonize_planet_view.gui', 'interface/archaeology_view.gui'],
+            repository: ['guiLayout.ts: computeGridSlotOffset', 'guiLayout.ts: computeOverlapSlotOffsets'],
+        },
+        implementation: {
+            status: 'partial',
+            notes: 'The preview computes slot and overlap offsets for explicit children. Engine-side auto sizing and pagination still require visual comparison with vanilla or an in-game check.',
+        },
+    },
+    {
+        id: 'scrollbar_views',
+        topics: ['scrollbars', 'controls', 'layout'],
+        elementTypes: ['scrollbarType', 'extendedScrollbarType', 'verticalScrollbar', 'horizontalScrollbar'],
+        title: 'Treat scrollbars as composite controls and respect horizontal or vertical type',
+        summary: 'Scrollbars are separate controls or referenced container children. Extended scrollbars contain track, slider and button parts. The horizontal flag selects orientation, and containers can reference verticalScrollbar or horizontalScrollbar separately.',
+        safePatterns: [
+            'Edit the scrollbar template or referenced control instead of duplicating its child parts.',
+            'Keep horizontal flags and referenced control names consistent.',
+        ],
+        unsafePatterns: [
+            'Assuming a scrollbar is a single image that can replace the whole composite block.',
+            'Changing direction on only one of the scrollbar parts.',
+        ],
+        keywords: ['scrollbar', 'verticalScrollbar', 'horizontalScrollbar', 'extendedScrollbarType', 'track', 'slider', 'decreaseButton', 'increaseButton', 'horizontal'],
+        riskLevel: 'reference',
+        evidence: {
+            engine: ['Composite scrollbar controls with track, slider and increment/decrement buttons.'],
+            vanilla: ['interface/core.gui', 'interface/the_shroud.gui'],
+            repository: ['guiParser.ts: injectScrollbars', 'guiPreview.ts: scrollbar rendering'],
+        },
+        implementation: {
+            status: 'partial',
+            notes: 'The parser preserves and injects scrollbar structures and draws their static parts. Runtime scroll offset and input behavior are not simulated.',
+        },
+    },
+    {
+        id: 'sprite_frames_and_nine_slice',
+        topics: ['sprites', 'gfx_files', 'controls'],
+        elementTypes: ['spriteType', 'quadTextureSprite', 'corneredTileSpriteType', 'animatedTexture'],
+        title: 'Separate sprite frame slicing from element sizing',
+        summary: 'GFX definitions bind names to texture files and frame metadata. noOfFrames describes horizontal strips by default and vertical strips when horizontal is false; borderSize controls nine-slice corners; default_frame supplies a fallback frame. These fields affect the visible element bounds.',
+        safePatterns: [
+            'Verify the sprite name in current .gfx before changing a GUI reference.',
+            'Keep frame count, horizontal direction and borderSize together when replacing a sprite texture.',
+        ],
+        unsafePatterns: [
+            'Swapping a texture file while leaving incompatible frame count or border settings.',
+            'Using automatic sprite cleanup when the resource may be referenced from another GUI file.',
+        ],
+        keywords: ['spriteType', 'quadTextureSprite', 'texturefile', 'noOfFrames', 'horizontal', 'borderSize', 'corneredTileSpriteType', 'default_frame', 'nine slice', 'frame'],
+        riskLevel: 'reference',
+        evidence: {
+            engine: ['Sprite and GUI element resource binding in the interface subsystem.'],
+            vanilla: ['interface/interface.gfx', 'interface/main.gfx', 'interface/government_view.gfx'],
+            repository: ['guiParser.ts: parseGuiGfxFile', 'guiLayout.ts: getSingleFrameTextureSize', 'guiVisuals.ts: applyGuiImageStyles'],
+        },
+        implementation: {
+            status: 'partial',
+            notes: 'The parser and preview support frame strips, the 90-degree nine-slice bug fix and common border sizes. Shader-driven sprites and special runtime effects can still differ from static preview.',
+        },
+    },
+    {
+        id: 'button_types_and_effects',
+        topics: ['buttons_and_effects', 'controls'],
+        elementTypes: ['buttonType', 'effectButtonType', 'guiButtonType'],
+        title: 'Distinguish ordinary buttons from effect buttons and resolve their references',
+        summary: 'buttonType uses ordinary visual button behavior, while effectButtonType connects an action to an effect identifier. The effect must be traced to /common/button_effects/ before editing a button contract.',
+        safePatterns: [
+            'Preserve the original button type unless the task specifically requires changing interaction behavior.',
+            'Trace effect identifiers through the project and vanilla before renaming or repurposing them.',
+        ],
+        unsafePatterns: [
+            'Renaming an effect identifier solely because the GUI parser accepts a new name.',
+            'Assuming a static visual preview proves the click action will still work.',
+        ],
+        keywords: ['buttonType', 'effectButtonType', 'guiButtonType', 'button effect', 'pdx_effect', 'button_effects', 'click', 'tooltip'],
+        riskLevel: 'engine_constraint',
+        evidence: {
+            engine: ['CButtonStandard and effect-button binding', 'CEffectButton'],
+            vanilla: ['interface/frontend.gui', 'common/button_effects'],
+            repository: ['guiParser.ts: type normalization', 'guiPreview.ts: button rendering', 'guiDraft.ts: bounded geometry and scalar property editor'],
+        },
+        implementation: {
+            status: 'partial',
+            notes: 'The parser preserves button type and effect text for inspection. The preview does not execute click effects; gui_draft can change one element position/size and whitelisted scalar fields, but not effect behavior or arbitrary structure.',
+        },
+    },
+    {
+        id: 'progress_and_pie_visuals',
+        topics: ['sprites', 'gfx_files', 'controls'],
+        elementTypes: ['progressbarType', 'progressBarType', 'pieChartType'],
+        title: 'Preserve progressbar and pie chart sprite metadata',
+        summary: 'progressbarType definitions can provide textureFile1/textureFile2 and color layers; sprite and progressbar entries are case-insensitive in real project files. pieChartType carries its own color list and size and is tied to a GFX item rather than a normal element rectangle.',
+        safePatterns: [
+            'Keep both texture layers and color fields when modifying progress bars.',
+            'Validate GFX references with current vanilla and project files.',
+        ],
+        unsafePatterns: [
+            'Treating progressbarType or pieChartType as a generic sprite and dropping extra fields.',
+            'Assuming the preview renders shader-exact progress or pie visuals.',
+        ],
+        keywords: ['progressbarType', 'progressBarType', 'pieChartType', 'textureFile1', 'textureFile2', 'colortwo', 'pieSize', 'pie chart', 'progress bar'],
+        riskLevel: 'reference',
+        evidence: {
+            engine: ['C2dPieChartType and progressbar sprite definitions in the interface graphics layer.'],
+            vanilla: ['interface/main.gfx', 'interface/ideologies.gfx', 'interface/diplomacy_view.gfx'],
+            repository: ['guiParser.ts: parseGuiGfxFile', 'guiPreview.ts: progress and pie drawing', 'guiDraft.ts: bounded geometry and scalar editing'],
+        },
+        implementation: {
+            status: 'partial',
+            notes: 'The parser reads texture files, layer colors and pie size; the preview draws static layers and slices. Engine shader and animation details remain unverified.',
+        },
+    },
+    {
+        id: 'text_and_localization_rendering',
+        topics: ['text_rendering', 'controls'],
+        elementTypes: ['instantTextBoxType', 'textboxType', 'editBoxType', 'buttonType'],
+        title: 'Separate static text layout from runtime localization values',
+        summary: 'Text controls carry text, font, format, maxWidth/maxHeight, text_color_code, vertical_alignment and related properties. Localization keys and scripted text may resolve differently at runtime; a static preview cannot prove the final text, width or localized tooltip.',
+        safePatterns: [
+            'Keep text keys, font identifiers and text_color_code fields as separate interfaces.',
+            'Check the relevant localisation entries and the actual font metrics before resizing a text control.',
+        ],
+        unsafePatterns: [
+            'Rewriting a localisation key that looks unused without checking runtime references.',
+            'Treating the preview text width as exact for every language.',
+        ],
+        keywords: ['text', 'font', 'format', 'text_color_code', 'vertical_alignment', 'instantTextBoxType', 'textboxType', 'editBoxType', 'localisation', 'localization', 'buttonText'],
+        riskLevel: 'reference',
+        evidence: {
+            engine: ['CInstantTextBoxType::ReadMember', 'CGuiType text and font fields'],
+            vanilla: ['interface/frontend.gui', 'interface/eventwindow.gui', 'interface/interface.gfx'],
+            repository: ['guiParser.ts: text fields', 'guiPreview.ts: text rendering', 'guiDraft.ts: no text mutation support'],
+        },
+        implementation: {
+            status: 'partial',
+            notes: 'The preview renders resolved text and simple wrapping, but font metrics, unsaved localisation state and scripted runtime text can differ.',
+        },
+    },
+    {
+        id: 'debugging_verification',
+        topics: ['debugging', 'overview'],
+        elementTypes: [],
+        title: 'Use static evidence, preview capture and in-game checks as distinct verification layers',
+        summary: 'A clean parse and an editor preview are necessary but not sufficient. Check current project and vanilla blocks, resolve GFX and effect references, run diagnostics, capture the preview, then use an in-game check for engine-bound controls and runtime effects.',
+        safePatterns: [
+            'Record the GUI block, GFX reference and affected script identifier before editing.',
+            'Run get_diagnostics after writing and inspect both parser and preview results.',
+        ],
+        unsafePatterns: [
+            'Reporting a GUI change as complete from a syntax pass alone.',
+            'Using a screenshot as proof of runtime click behavior.',
+        ],
+        keywords: ['debug', 'validation', 'diagnostics', 'preview', 'screenshot', 'guibounds', 'debugtooltip', 'in-game', 'verification'],
+        riskLevel: 'reference',
+        evidence: {
+            engine: ['Interface runtime behavior depends on engine object binding and callbacks.'],
+            vanilla: ['interface/frontend.gui', 'interface/eventwindow.gui'],
+            repository: ['tools: get_diagnostics, get_pdx_block, gui_draft, capture_gui_preview', 'guiPreview.ts: static preview boundary'],
+        },
+        implementation: {
+            status: 'workflow_only',
+            notes: 'The repository exposes read, editing, diagnostics and screenshot tools, but no MCP tool can execute the game client or prove runtime behavior.',
+        },
     },
 ];
 
@@ -151,10 +419,17 @@ const TOPICS = new Set<InterfaceKnowledgeTopic>([
     'overview',
     'gui_files',
     'gfx_files',
+    'controls',
+    'coordinates',
+    'layout',
+    'resolution_conditions',
+    'sizes',
+    'sprites',
+    'scrollbars',
     'buttons_and_effects',
+    'text_rendering',
     'custom_windows',
     'off_canvas_hiding',
-    'layout',
     'debugging',
     'all',
 ]);
@@ -184,7 +459,8 @@ export function queryInterfaceKnowledge(input: unknown = {}): Record<string, unk
     const topic = normalizeTopic(args?.topic);
     const query = stringField(args, 'query');
     const elementType = stringField(args, 'elementType');
-    const queryTokens = tokens(`${query} ${elementType}`);
+    const queryTokens = tokens(query + ' ' + elementType);
+    const element = elementType.toLowerCase();
     const rawLimit = typeof args?.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 5;
     const limit = Math.max(1, Math.min(rawLimit, 10));
 
@@ -197,12 +473,15 @@ export function queryInterfaceKnowledge(input: unknown = {}): Record<string, unk
                 ...entry.keywords,
                 ...entry.safePatterns,
                 ...entry.unsafePatterns,
+                ...entry.elementTypes,
+                ...entry.evidence.engine,
             ].join(' ').toLowerCase();
             const topicScore = topic === 'all' || entry.topics.includes(topic) ? 20 : 0;
+            const elementTypeScore = element && entry.elementTypes.some(value => value.toLowerCase() === element) ? 12 : 0;
             const tokenScore = queryTokens.reduce((score, token) =>
                 score + (searchable.includes(token) ? 4 : 0), 0);
             const riskScore = entry.riskLevel === 'crash_risk' ? 2 : entry.riskLevel === 'engine_constraint' ? 1 : 0;
-            return { entry, index, score: topicScore + tokenScore + riskScore };
+            return { entry, index, score: topicScore + elementTypeScore + tokenScore + riskScore };
         })
         .filter(item => topic === 'all' || item.score > 0)
         .sort((left, right) => right.score - left.score || left.index - right.index)
@@ -218,25 +497,37 @@ export function queryInterfaceKnowledge(input: unknown = {}): Record<string, unk
             safePatterns: entry.safePatterns,
             unsafePatterns: entry.unsafePatterns,
             riskLevel: entry.riskLevel,
+            evidence: entry.evidence,
+            implementation: entry.implementation,
         }));
 
     return {
         status: 'ready',
         scope: 'stellaris_interface',
+        version: INTERFACE_KNOWLEDGE_VERSION,
         topic,
         query: query || undefined,
         elementType: elementType || undefined,
         source: SOURCE,
-        // Fact-layer split: static versioned engine guidance vs project facts
-        // vs the current-version vanilla contract vs what still needs runtime
-        // confirmation. The model must never present engineGuidance as a
-        // project fact or an unresolved behavior as settled.
         engineGuidance: {
             versioned: true,
-            bundledAt: SOURCE.revisionId,
+            gameVersion: SOURCE.gameVersion,
             criticalSafetyRules,
             entries: ranked,
-            instruction: 'Large off-canvas coordinates are intentional compatibility evidence. Never delete, rename, reparent, clamp, or auto-arrange those controls as cleanup.',
+            instruction: 'Never delete, rename, reparent or clamp engine-bound controls merely because their coordinates are off-canvas or their names look unused.',
+        },
+        repoImplementation: {
+            status: 'partial',
+            parser: 'packages/cwtools-shared/src/editors/guiParser.ts',
+            layout: 'client/webview/guiLayout.ts',
+            preview: 'client/webview/guiPreview.ts and guiVisuals.ts',
+            editorTool: 'gui_draft edits one element position/size plus whitelisted scalar properties through a bounded transaction and requires an explicit write grant.',
+            knownLimits: [
+                'Static preview does not execute engine click effects, scripted GUI callbacks or arbitrary runtime animations.',
+                'Text metrics, localization interpolation and some shader-specific visuals are approximations.',
+                'Resolution overrides are applied from the editor preview screen size and UI scale, not from the game client.',
+                'The MCP server cannot launch the game client to verify runtime contract behavior.',
+            ],
         },
         projectGraph: {
             available: false,
@@ -247,14 +538,16 @@ export function queryInterfaceKnowledge(input: unknown = {}): Record<string, unk
             hint: 'Use query_workspace_index with origin="vanilla" source="gui" or explore_pdx_project on the vanilla GUI file for current-version structure.',
         },
         unresolved: [
-            'Window open/close timing and engine-bound control lookup are hardcoded runtime behavior that static analysis cannot confirm.',
-            'Effect identifiers resolved through scripted GUI or generated button effects still require an in-game verification.',
+            'Engine-bound control lookup and click callbacks require runtime evidence.',
+            'Effect identifiers resolved through scripted GUI or generated button effects still require current-version script evidence and an in-game check.',
+            'Font shaping and language-specific text extents remain outside a static parser.',
         ],
         requiredNextChecks: [
             'Read the complete current project or vanilla parent GUI block before editing.',
-            'Verify .gui to GFX_* to .gfx references with current project and vanilla evidence.',
-            'Resolve effectButtonType effect identifiers in /common/button_effects/ or the current scripted GUI model.',
-            'Run fresh diagnostics after writing; runtime-bound window contracts still require an in-game check.',
+            'Verify every .gui to GFX_* to .gfx reference against current project and vanilla evidence.',
+            'Check element-specific sizing, margin, resolution and layout rules before changing coordinates.',
+            'Use gui_draft only for supported position/size or whitelisted scalar property changes; use a broader transactional writer for block/child changes and validate afterward.',
+            'Run fresh diagnostics after writing and capture the GUI preview; engine-bound contracts still require an in-game check.',
         ],
     };
 }

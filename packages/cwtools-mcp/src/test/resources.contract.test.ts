@@ -26,6 +26,7 @@ describe('MCP resources contract', () => {
       'cwtools://skills/catalog',
       'cwtools://skills/stellaris-expression-patterns',
       'cwtools://skills/stellaris-inline-script-templating',
+      'cwtools://skills/stellaris-interface-editing',
       'cwtools://skills/stellaris-parameter-patterns',
     ]);
   });
@@ -38,6 +39,7 @@ describe('MCP resources contract', () => {
       'cwtools://skills/catalog',
       'cwtools://skills/stellaris-expression-patterns',
       'cwtools://skills/stellaris-inline-script-templating',
+      'cwtools://skills/stellaris-interface-editing',
       'cwtools://skills/stellaris-parameter-patterns',
     ]);
 
@@ -48,6 +50,7 @@ describe('MCP resources contract', () => {
       'cwtools://skills/catalog',
       'cwtools://skills/stellaris-expression-patterns',
       'cwtools://skills/stellaris-inline-script-templating',
+      'cwtools://skills/stellaris-interface-editing',
       'cwtools://skills/stellaris-parameter-patterns',
     ]);
   });
@@ -103,6 +106,7 @@ describe('MCP resources contract', () => {
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('cwtools://skills/catalog');
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-expression-patterns:');
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-inline-script-templating:');
+    expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-interface-editing:');
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-parameter-patterns:');
   });
 

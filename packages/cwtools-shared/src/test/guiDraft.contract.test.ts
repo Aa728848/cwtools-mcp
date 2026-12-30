@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import * as fs from 'fs';import * as os from 'os';import * as path from 'path';
 import { guiDraftWithHost } from '../tools/guiDraft';
+import { serializeProperty } from '../editors/guiParser';
 import type { HostServices } from '../host/hostServices';
 import type { GuiElement } from '../editors/guiParser';
 
@@ -51,5 +52,22 @@ describe('gui_draft contract',()=>{
     const stale=await guiDraftWithHost(host,{action:'update',filePath:'test.gui',transactionId:data.transactionId,line:999,x:1});expect(stale.ok).eq(false);
     await guiDraftWithHost(host,{action:'discard',transactionId:data.transactionId});
     const denied=await guiDraftWithHost(hostFor(root,false),{action:'begin',filePath:'test.gui'});expect(denied.ok,JSON.stringify(denied)).eq(false);expect(fs.readFileSync(file,'utf8')).eq(source);
+  });
+  it('quotes and escapes property strings before serializing them',()=>{
+    expect(serializeProperty('text','say "hi"')).eq('text = "say \\"hi\\""');
+    expect(serializeProperty('font','body')).eq('font = body');
+  });
+  it('updates and removes whitelisted scalar properties in the candidate',async()=>{
+    const host=hostFor(root);const begun=await guiDraftWithHost(host,{action:'begin',filePath:'test.gui'});
+    const data=begun.data as unknown as DraftView;const element=child(data.elements!,'confirm');
+    const updated=await guiDraftWithHost(host,{action:'update',filePath:'test.gui',transactionId:data.transactionId,line:element.line,properties:{orientation:'CENTER',scale:1.25,clipping:true,text:'Launch now'}});
+    expect(updated.ok,JSON.stringify(updated)).eq(true);
+    const next=updated.data as unknown as DraftView;const changed=child(next.elements!,'confirm');
+    expect(changed.orientation).eq('CENTER');expect(changed.scale).eq(1.25);expect(changed.clipping).eq(true);expect(changed.text).eq('Launch now');
+    const removed=await guiDraftWithHost(host,{action:'update',filePath:'test.gui',transactionId:data.transactionId,line:element.line,removeProperties:['orientation']});
+    expect(removed.ok).eq(true);const after=child((removed.data as unknown as DraftView).elements!,'confirm');expect(after.orientation).eq(undefined);
+    const rejected=await guiDraftWithHost(host,{action:'update',filePath:'test.gui',transactionId:data.transactionId,line:element.line,properties:{name:'must-not-change'}});
+    expect(rejected.ok).eq(false);expect(fs.readFileSync(file,'utf8')).eq(source);
+    await guiDraftWithHost(host,{action:'discard',transactionId:data.transactionId});
   });
 });
