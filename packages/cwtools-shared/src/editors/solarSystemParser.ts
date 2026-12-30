@@ -139,6 +139,8 @@ export interface CelestialBody {
     orbitDistance: ValueOrRange;
     orbitAngle: ValueOrRange;
     size: ValueOrRange;
+    /** `size` 缺省或为 `random` 时使用行星类的 `planet_size` 默认范围。 */
+    sizeUsesClassDefault?: boolean;
     count: ValueOrRange;
     hasRing: boolean;
     homePlanet: boolean;
@@ -466,6 +468,7 @@ function buildBody(
     const orbitDistance = parseValueOrRange(nodes, 'orbit_distance', 0, variables);
     const orbitAngle = parseValueOrRange(nodes, 'orbit_angle', 0, variables);
     const size = parseValueOrRange(nodes, 'size', 15, variables);
+    const hasSizeProperty = nodes.some(n => n.key === 'size');
     const count = parseValueOrRange(nodes, 'count', 0, variables);
     const hasRing = strProp(nodes, 'has_ring') === 'yes';
     const homePlanet = strProp(nodes, 'home_planet') === 'yes';
@@ -511,6 +514,7 @@ function buildBody(
         orbitDistance,
         orbitAngle,
         size,
+        sizeUsesClassDefault: !hasSizeProperty || size.type === 'random',
         count,
         hasRing,
         homePlanet,
