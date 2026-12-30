@@ -1,5 +1,5 @@
 /**
- * Stellaris 4.6.0 战斗索敌权重计算（纯计算，无副作用）。
+ * Stellaris 4.6.2 战斗索敌权重计算（纯计算，无副作用）；公式基线取自 4.6.0 反编译，常量与分支经 4.6.2 原版／反编译复核。
  *
  * 实现 docs/better_stellaris/17_ship_targeting_weights.md §2（舰船层乘法链 W1..W6 与整目标否决）
  * 与 §3（武器层 p / ΣD 三层分摊 / S0..S + wk 加法项）的**归一化形式**：把引擎内部的
@@ -46,7 +46,7 @@ export interface TargetingDefines {
     recentTargetPenalizer: number;
 }
 
-/** vanilla 取值（Stellaris 4.6.0 common/defines/00_defines.txt, NCombat / NShip）。 */
+/** vanilla 取值（Stellaris 4.6.2 common/defines/00_defines.txt, NCombat / NShip；数值与 4.6.0 一致）。 */
 export const VANILLA_TARGETING_DEFINES: TargetingDefines = {
     sizeSlope: 0.03,
     sizeMax: 10,
