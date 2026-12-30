@@ -1,7 +1,6 @@
 import * as fs from 'fs/promises';
 import * as fssync from 'fs';
 import * as path from 'path';
-import { spawn } from 'child_process';
 import {
   type DirectoryEntry,
   type CwtoolsHostCapability,
@@ -29,7 +28,7 @@ import { createLspProcessHost, pathToFileUri, resolveRulesCacheRoot, type LspPro
 import type { LspHost as InjectedLspHost } from 'cwtools-shared';
 import { detectGameInstall } from './gameInstall';
 import { detectProjectSupport } from './projectDetect';
-import { applyDiagnosticIgnoreList, honouredIgnoredDiagnostics, readIgnoredDiagnostics, removeIgnoredDiagnostic } from './projectSettings';
+import { applyDiagnosticIgnoreList, honouredIgnoredDiagnostics, readIgnoredDiagnostics } from './projectSettings';
 import { RevalidationCoordinator } from './revalidation';
 import { detectExtensionCacheDir, detectExtensionRulesDir } from './vscodeCache';
 
@@ -49,8 +48,6 @@ export interface CwtoolsNodeHostOptions {
   cachePath?: string;
   // Explicit CWT rules *directory* overriding auto-detection (a .zip is rejected).
   rulesPath?: string;
-  imageMagickPath?: string;
-  ffmpegPath?: string;
   // Diagnostic noise controls: error codes and file names to suppress, plus how
   // localisation diagnostics are filtered. Vanilla errors are always off.
   errorIgnoreCodes?: readonly string[];
@@ -167,12 +164,6 @@ export function createNodeHostServices(config: CwtoolsNodeHostOptions): HostServ
     ide: config.ideHost,
     diagnosticSettings: {
       getIgnoredKeys: async () => readIgnoredDiagnostics(workspaceRoot),
-      removeIgnoredKey: async key => { removeIgnoredDiagnostic(workspaceRoot, key); },
-    },
-    externalCommands: { run: runExternalCommand },
-    mediaTools: {
-      imageMagickPath: config.imageMagickPath,
-      ffmpegPath: config.ffmpegPath,
     },
     indexing: new ThinNodeIndexHost(workspaceRoot),
     rules: {
@@ -216,30 +207,6 @@ export function createNodeHostServices(config: CwtoolsNodeHostOptions): HostServ
   };
 }
 
-function runExternalCommand(request: {
-  command: string;
-  args: string[];
-  timeoutMs: number;
-  signal?: AbortSignal;
-}): Promise<{ success: boolean; stdout: string; stderr: string; message?: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(request.command, request.args, { shell: false, windowsHide: true, signal: request.signal });
-    let stdout = '';
-    let stderr = '';
-    const append = (current: string, chunk: Buffer): string => (current + chunk.toString('utf8')).slice(-1_000_000);
-    child.stdout.on('data', (chunk: Buffer) => { stdout = append(stdout, chunk); });
-    child.stderr.on('data', (chunk: Buffer) => { stderr = append(stderr, chunk); });
-    const timer = setTimeout(() => { child.kill(); }, request.timeoutMs);
-    child.on('error', error => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on('close', code => {
-      clearTimeout(timer);
-      resolve({ success: code === 0, stdout, stderr, message: code === 0 ? undefined : 'Process exited with code ' + String(code) });
-    });
-  });
-}
 
 function uniqueStrings(values: string[]): string[] {
   const seen = new Set<string>();

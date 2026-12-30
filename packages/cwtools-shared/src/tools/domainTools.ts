@@ -164,13 +164,6 @@ export async function getIgnoredDiagnosticsWithHost(host: HostServices): Promise
   };
 }
 
-export async function removeIgnoredDiagnosticWithHost(host: HostServices, args: Record<string, unknown>): Promise<SharedToolResult> {
-  const key = typeof args.diagnosticKey === 'string' ? args.diagnosticKey.trim() : '';
-  if (!key) return { ok: false, status: 'error', source: 'cwtools-diagnostics', error: { code: 'invalid_arguments', message: 'diagnosticKey is required.' } };
-  if (!host.diagnosticSettings) return { ok: false, status: 'unavailable', source: 'cwtools-diagnostics', error: { code: 'settings_unavailable', message: 'The active host does not expose diagnostic ignore settings.' } };
-  await host.diagnosticSettings.removeIgnoredKey(key);
-  return result({ success: true, diagnosticKey: key, message: 'Diagnostic key removed from the workspace ignore list.' }, 'cwtools-diagnostics');
-}
 
 function collectMatches(value: unknown, identifier: string, matches: Array<Record<string, unknown>>, depth = 0): void {
   if (matches.length >= 100 || depth > 6) return;

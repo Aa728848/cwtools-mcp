@@ -110,7 +110,7 @@ describe('shared tool result semantics', () => {
   it('does not claim ignored diagnostic keys are unmatched when diagnostics are not fresh', async () => {
     const result = await defaultSharedToolDispatcher(baseHost({
       diagnostics: { getDiagnostics: async () => ({ ok: true, status: 'stale', diagnostics: [] }) },
-      diagnosticSettings: { getIgnoredKeys: async () => ['CW101'], removeIgnoredKey: async () => undefined },
+      diagnosticSettings: { getIgnoredKeys: async () => ['CW101'] },
     }), 'get_ignored_diagnostics', {});
     const data = result.data as { auditAvailable: boolean; audit: Array<Record<string, unknown>> };
     expect(data.auditAvailable).eq(false);

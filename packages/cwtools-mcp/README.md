@@ -147,7 +147,7 @@ using the active extension host's loaded state.
 
 The shared catalog covers CWTools semantic, project graph, localisation, asset, scope, Archetype, navigation, diagnostic, and Shader queries. `initialize_project` creates or incrementally refreshes the V4 profile and V7 SQLite knowledge pack in both Bridge and Standalone modes.
 
-Default whitelisted write/initialization tools are `write_localisation`, `typed_pdx_write`, `candidate_transaction`, `convert_image_to_dds`, `convert_audio`, `deploy_mod_asset`, `remove_ignored_diagnostic`, and `initialize_project`. Existing path containment, locks, binary-safe asset deployment, cancellation, and validation prechecks apply. The legacy `--enable-writes` / `--allow-domain-writes` flags remain accepted but are no longer required.
+Default whitelisted write/initialization tools are `write_localisation`, `typed_pdx_write`, `candidate_transaction`, `gui_draft`, `ship_design_draft`, `static_galaxy_draft`, and `initialize_project`. Existing path containment, locks, cancellation, and validation prechecks apply. The legacy `--enable-writes` / `--allow-domain-writes` flags remain accepted but are no longer required.
 
 `get_ide_context`, `open_in_visual_editor`, and `capture_gui_preview` are disclosed only when a real editor host supports them. Standalone mode does not advertise these IDE-only operations.
 
@@ -282,6 +282,6 @@ cwtools-mcp --standalone --workspace /path/to/mod --game stellaris --rules "/pat
 
 共享目录覆盖 CWTools 语义、项目图、本地化、资产、作用域、Archetype、导航、诊断与 Shader 查询。`initialize_project` 在 Bridge 与 Standalone 中均可创建或增量刷新 V4 画像和 V7 SQLite 知识库。
 
-默认白名单写入/初始化工具包括 `write_localisation`、`typed_pdx_write`、`candidate_transaction`、`convert_image_to_dds`、`convert_audio`、`deploy_mod_asset`、`remove_ignored_diagnostic` 与 `initialize_project`。既有路径包含、锁、二进制资产安全复制、取消与写入预检继续生效。兼容参数 `--enable-writes` / `--allow-domain-writes` 仍接受，但不再是前提。
+默认白名单写入/初始化工具包括 `write_localisation`、`typed_pdx_write`、`candidate_transaction`、`gui_draft`、`ship_design_draft`、`static_galaxy_draft` 与 `initialize_project`。既有路径包含、锁、取消与写入预检继续生效。兼容参数 `--enable-writes` / `--allow-domain-writes` 仍接受，但不再是前提。
 
 `get_ide_context`、`open_in_visual_editor` 与 `capture_gui_preview` 只在真实编辑器宿主支持时披露；Standalone 不广告这些 IDE 专属操作。

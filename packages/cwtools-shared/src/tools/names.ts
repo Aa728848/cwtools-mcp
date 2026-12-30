@@ -49,10 +49,6 @@ export const MCP_WRITE_TOOL_NAMES = [
   'write_localisation',
   'typed_pdx_write',
   'candidate_transaction',
-  'convert_image_to_dds',
-  'convert_audio',
-  'deploy_mod_asset',
-  'remove_ignored_diagnostic',
   'initialize_project',
 ] as const;
 

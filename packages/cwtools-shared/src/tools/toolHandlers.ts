@@ -10,13 +10,12 @@ import { queryProjectProfileWithHost } from '../project/profile';
 import { initializeProjectWithHost } from '../project/init';
 import { queryProjectKnowledgeWithHost } from '../project/knowledge';
 import { extractArchetypeWithHost, instantiateArchetypeWithHost } from './archetypeTools';
-import { findAssetCandidatesWithHost, findScopeBridgeWithHost, getIgnoredDiagnosticsWithHost, queryInterfaceKnowledgeWithHost, removeIgnoredDiagnosticWithHost, verifyPdxIdentifierWithHost } from './domainTools';
+import { findAssetCandidatesWithHost, findScopeBridgeWithHost, getIgnoredDiagnosticsWithHost, queryInterfaceKnowledgeWithHost, verifyPdxIdentifierWithHost } from './domainTools';
 import { writeLocalisationWithHost } from '../safety/localisation';
 import { getPdxBlockWithHost } from './pdxBlock';
 import { candidateTransactionWithHost, toFileUri, typedPdxWriteWithHost } from './pdxWrites';
 import { guiDraftWithHost } from './guiDraft';
 import { shipDesignDraftWithHost, staticGalaxyDraftWithHost } from './shipGalaxyDraft';
-import { convertAudioWithHost, convertImageToDdsWithHost, deployModAssetWithHost } from './mediaWrites';
 import { executeTargetingWeightQuery } from './targetingWeights';
 import { indexResultState, toolUnavailable, type SharedToolResult } from './schema';
 import {
@@ -294,9 +293,6 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
     case 'get_ignored_diagnostics':
       return getIgnoredDiagnosticsWithHost(host);
 
-    case 'remove_ignored_diagnostic':
-      return removeIgnoredDiagnosticWithHost(host, args);
-
     case 'get_diagnostics':
       {
         const diagnostics = await host.diagnostics.getDiagnostics(args, signal ? { signal } : undefined);
@@ -573,12 +569,6 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
       return await staticGalaxyDraftWithHost(host, args, { signal: context?.signal });
     case 'candidate_transaction':
       return candidateTransactionWithHost(host, args, context);
-    case 'convert_image_to_dds':
-      return convertImageToDdsWithHost(host, args, context);
-    case 'convert_audio':
-      return convertAudioWithHost(host, args, context);
-    case 'deploy_mod_asset':
-      return deployModAssetWithHost(host, args, context);
 
     default:
       return {

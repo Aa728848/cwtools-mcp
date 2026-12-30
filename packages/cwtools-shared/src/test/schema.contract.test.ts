@@ -44,6 +44,7 @@ describe('MCP schema contract', () => {
       'query_types', 'query_scripted_effects', 'query_scripted_triggers',
       'query_enums', 'query_static_modifiers', 'query_variables',
       'find_sprite_candidates', 'find_sound_candidates',
+      'convert_image_to_dds', 'convert_audio', 'deploy_mod_asset', 'remove_ignored_diagnostic',
     ]) {
       expect(names, retired).to.not.include(retired);
     }

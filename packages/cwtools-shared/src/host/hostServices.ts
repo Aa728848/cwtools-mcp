@@ -37,32 +37,12 @@ export interface IdeHost {
   captureGuiPreview?(args: Record<string, unknown>, context?: { signal?: AbortSignal }): Promise<unknown>;
 }
 
-export interface ExternalCommandRequest {
-  command: string;
-  args: string[];
-  timeoutMs: number;
-  signal?: AbortSignal;
-}
 
-export interface ExternalCommandResult {
-  success: boolean;
-  stdout?: string;
-  stderr?: string;
-  message?: string;
-}
 
-export interface ExternalCommandHost {
-  run(request: ExternalCommandRequest): Promise<ExternalCommandResult>;
-}
 
-export interface MediaToolSettingsHost {
-  imageMagickPath?: string;
-  ffmpegPath?: string;
-}
 
 export interface DiagnosticSettingsHost {
   getIgnoredKeys(): Promise<string[]>;
-  removeIgnoredKey(key: string): Promise<void>;
 }
 
 export interface RulesConfigHost {
@@ -89,8 +69,6 @@ export interface HostServices {
   rules?: RulesConfigHost;
   diagnosticSettings?: DiagnosticSettingsHost;
   ide?: IdeHost;
-  externalCommands?: ExternalCommandHost;
-  mediaTools?: MediaToolSettingsHost;
   vanillaCache?: VanillaCacheStatus;
   projectSupported?: boolean;
   projectSupportReason?: string;

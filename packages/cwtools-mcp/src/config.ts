@@ -205,7 +205,7 @@ export function helpText(): string {
     '                      resources remain available.',
     '                      A unique child mod is used as the effective root; multiple child projects',
     '                      require --workspace. Unknown games use generic paradox mode, never an',
-    '                      implicit Stellaris model. CWT-only workspaces expose seven CWT tools.',
+    '                      implicit Stellaris model. CWT-only workspaces expose five CWT tools.',
     '  --force-start       Use generic mode without project evidence; does not invent a game id',
   ].join('\n');
 }
