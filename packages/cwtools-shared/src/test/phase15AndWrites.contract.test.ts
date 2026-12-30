@@ -5,7 +5,6 @@ import {
   createUnavailableDiagnosticsHost,
   createUnavailableLspHost,
   documentSymbolsWithHost,
-  getCompletionAtWithHost,
   workspaceSymbolsWithHost,
   type HostServices,
 } from 'cwtools-shared';
@@ -82,43 +81,7 @@ describe('phase 1.5 symbol contracts', () => {
     expect(result.status).to.equal('partial');
   });
 
-  it('returns completion context with diagnostics freshness metadata', async () => {
-    const workspaceRoot = fs.mkdtempSync(path.join(repoRoot, '.tmp-mcp-completion-'));
-    try {
-      const filePath = path.join(workspaceRoot, 'events', 'test.txt');
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, 'country_event = {\n  id = test.1\n}\n', 'utf8');
-      const host = createFsHost(workspaceRoot);
-      host.diagnostics = {
-        async getDiagnostics() {
-          return {
-            ok: true,
-            status: 'fresh',
-            diagnostics: [],
-            freshness: {
-              value: 'fresh',
-              pendingKinds: [],
-              validatedVersion: 1,
-              epoch: 2,
-              updatedAt: 3,
-            },
-          };
-        },
-      };
 
-      const result = await getCompletionAtWithHost(host, {
-        file: 'events/test.txt',
-        line: 1,
-        column: 4,
-      });
-
-      expect(result.data).to.be.an('object');
-      expect((result.data as { diagnosticsStatus?: string }).diagnosticsStatus).to.equal('fresh');
-      expect((result.data as { freshness?: { value: string } }).freshness!.value).to.equal('fresh');
-    } finally {
-      fs.rmSync(workspaceRoot, { recursive: true, force: true });
-    }
-  });
 
 });
 

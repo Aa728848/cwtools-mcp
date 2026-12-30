@@ -44,14 +44,14 @@ function recordingHost(calls: Array<{ command: string; args: unknown[] }>): Host
 
 describe('deep semantic tools routing contract', () => {
   const cases: Array<[string, Record<string, unknown>, string, unknown[]]> = [
-    ['query_scripted_effects', { filter: 'create_', limit: 10 }, 'cwtools.ai.queryScriptedEffects', ['create_', 10]],
-    ['query_scripted_triggers', { filter: 'has_' }, 'cwtools.ai.queryScriptedTriggers', ['has_', 50]],
-    ['query_enums', { enumName: 'anomaly_category' }, 'cwtools.ai.queryEnums', ['anomaly_category', 500]],
-    ['query_static_modifiers', { filter: 'planet_' }, 'cwtools.ai.queryStaticModifiers', ['planet_', 300]],
-    ['query_variables', { filter: '@base' }, 'cwtools.ai.queryVariables', ['@base']],
+    ['query_game_definitions', { kind: 'type', typeName: 'country_event', filter: 'origin', limit: 5, vanilla: true }, 'cwtools.ai.queryTypes', ['country_event', 'origin', 5, true]],
+    ['query_game_definitions', { kind: 'scripted_effect', filter: 'create_', limit: 10 }, 'cwtools.ai.queryScriptedEffects', ['create_', 10]],
+    ['query_game_definitions', { kind: 'scripted_trigger', filter: 'has_' }, 'cwtools.ai.queryScriptedTriggers', ['has_', 50]],
+    ['query_game_definitions', { kind: 'enum', enumName: 'anomaly_category' }, 'cwtools.ai.queryEnums', ['anomaly_category', 500]],
+    ['query_game_definitions', { kind: 'static_modifier', filter: 'planet_' }, 'cwtools.ai.queryStaticModifiers', ['planet_', 300]],
+    ['query_game_definitions', { kind: 'variable', filter: '@base' }, 'cwtools.ai.queryVariables', ['@base']],
     ['get_semantic_catalog', {}, 'cwtools.ai.getSemanticCatalog', []],
     ['get_semantic_catalog', { names: ['country_event'] }, 'cwtools.ai.getSemanticCatalog', [['country_event'], [], [], true]],
-    ['get_semantic_catalog', { names: ['country_event'], definitionNames: ['event'], includeDirectoryPaths: false }, 'cwtools.ai.getSemanticCatalog', [['country_event'], [], ['event'], false]],
     ['parse_pdx_fragment', { code: 'every_owned_ship = { limit = { always = yes } }' }, 'cwtools.ai.parseFragment', ['every_owned_ship = { limit = { always = yes } }']],
   ];
 
@@ -65,6 +65,14 @@ describe('deep semantic tools routing contract', () => {
     });
   }
 
+  it('rejects a typed definition query without typeName before calling LSP', async () => {
+    const calls: Array<{ command: string; args: unknown[] }> = [];
+    const result = await defaultSharedToolDispatcher(recordingHost(calls), 'query_game_definitions', { kind: 'type' });
+    expect(result.ok).to.equal(false);
+    expect(result.error?.code).to.equal('invalid_arguments');
+    expect(calls).to.have.length(0);
+  });
+
   it('does not wrap a null semantic-catalog response as a successful result', async () => {
     const host = recordingHost([]);
     host.lsp.executeCommand = async () => null as never;
@@ -73,12 +81,17 @@ describe('deep semantic tools routing contract', () => {
     expect(result.status).to.equal('unavailable');
   });
 
-  it('get_entity_info routes to cwtools.ai.getEntityInfo with a file URI', async () => {
+  it('routes both asset candidate families through one query', async () => {
+    for (const kind of ['sprite', 'sound'] as const) {
+      const calls: Array<{ command: string; args: unknown[] }> = [];
+      const result = await defaultSharedToolDispatcher(recordingHost(calls), 'find_asset_candidates', { kind, query: 'event' });
+      expect(result.ok).to.equal(true, kind);
+    }
     const calls: Array<{ command: string; args: unknown[] }> = [];
-    await defaultSharedToolDispatcher(recordingHost(calls), 'get_entity_info', { file: 'common/traits/x.txt' });
-    const hit = calls.find(c => c.command === 'cwtools.ai.getEntityInfo');
-    expect(hit).to.not.equal(undefined);
-    expect(String(hit!.args[0])).to.match(/^file:\/\/\//);
+    const missing = await defaultSharedToolDispatcher(recordingHost(calls), 'find_asset_candidates', { query: 'event' });
+    expect(missing.ok).to.equal(false);
+    expect(missing.error?.code).to.equal('invalid_arguments');
+    expect(calls).to.have.length(0);
   });
 
   it('go_to_definition routes both exact-name and position forms', async () => {

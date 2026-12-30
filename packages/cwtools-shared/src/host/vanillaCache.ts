@@ -36,20 +36,13 @@ export function vanillaCacheFileName(game: string | undefined): string | undefin
 // Read-only tools whose results are only complete when vanilla data is loaded.
 // query_rules is excluded: it resolves from bundled CWT rules, not vanilla data.
 export const VANILLA_DEPENDENT_TOOLS: ReadonlySet<string> = new Set([
-  'query_types',
-  'get_completion_at',
+  'query_game_definitions',
   'query_scope',
   'go_to_definition',
   'explore_pdx_project',
   'query_project_knowledge',
   'find_references',
   'get_diagnostics',
-  'query_scripted_effects',
-  'query_scripted_triggers',
-  'query_enums',
-  'query_static_modifiers',
-  'query_variables',
-  'get_entity_info',
 ]);
 
 export const VANILLA_UNAVAILABLE_WARNING =

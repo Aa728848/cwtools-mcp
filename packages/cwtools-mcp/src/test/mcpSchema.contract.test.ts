@@ -7,7 +7,8 @@ describe('MCP tools/list contract', () => {
     const tools = listRegisteredTools();
     expect(tools.map(tool => tool.name)).to.deep.equal([...MCP_ALL_TOOL_NAMES]);
     expect(tools.map(tool => tool.name)).to.include.members([
-      'get_completion_at',
+      'query_game_definitions',
+      'find_asset_candidates',
       'document_symbols',
       'workspace_symbols',
       'go_to_definition',
@@ -22,8 +23,6 @@ describe('MCP tools/list contract', () => {
   it('exposes only CWT-capable tools in CWT-only mode', () => {
     expect(listRegisteredTools({ cwtOnly: true }).map(tool => tool.name)).to.deep.equal([
       'get_diagnostics',
-      'analyze_diagnostic_error',
-      'get_completion_at',
       'document_symbols',
       'workspace_symbols',
       'go_to_definition',

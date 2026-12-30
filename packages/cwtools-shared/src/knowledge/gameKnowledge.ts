@@ -50,7 +50,7 @@ export function queryGameKnowledge(game = 'paradox', semanticCatalog?: unknown):
       title: 'Active semantic catalog',
       facts: [
         `${rules.length} rule aliases and ${definitionTypes.length} definition types are currently available.`,
-        'Use focused query_rules, query_types, query_cwt_schema, and query_scope calls to retrieve the exact facts needed for the current task.',
+        'Use focused query_rules, query_game_definitions, query_cwt_schema, and query_scope calls to retrieve the exact facts needed for the current task.',
       ],
     });
   }

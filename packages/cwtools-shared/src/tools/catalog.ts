@@ -158,26 +158,35 @@ const PDX_ENTRIES_ARRAY_SCHEMA = { type: "array", maxItems: 256, items: PDX_ENTR
 
 export const GENERATED_MCP_TOOLS = [
   defineTool(
-    "query_types",
-    "Warning: MANDATORY before using any game ID. Query defined instances of a current-game PDXScript type from mod + vanilla cache. PDXscript IDs are routinely hallucinated - always verify through this tool. Set filter to narrow results.",
+    "query_game_definitions",
+    "Query current-game identifiers from mod and vanilla: typed entity instances, scripted effects/triggers, enums, static modifiers, or scripted variables. Choose kind, narrow with the applicable name/filter, and verify identifiers before writing code that references them.",
     {
       type: "object",
       properties: {
+        kind: {
+          type: "string",
+          enum: ["type", "scripted_effect", "scripted_trigger", "enum", "static_modifier", "variable"],
+          description: "Identifier family to query. type uses typeName; enum uses enumName; other kinds use filter."
+        },
         typeName: {
           type: "string",
-          description: "Exact current-game type name returned by query_cwt_schema, completion, or another typed LSP result."
+          description: "Exact current-game type name returned by query_cwt_schema or another typed lookup. Required when kind is type."
+        },
+        enumName: {
+          type: "string",
+          description: "Exact enum name. Leave empty when kind is enum to list enum names."
         },
         filter: {
           type: "string",
-          description: "Prefix or substring filter. ALWAYS use when looking up a specific vanilla ID to avoid unrelated results."
+          description: "Optional substring filter. For kind=type, narrows instances of typeName; for scripted effects, triggers, modifiers, and variables it narrows the listing."
         },
-        limit: { type: "number", description: "Max results to return (default 30, keep low for token efficiency)" },
+        limit: { type: "number", description: "Maximum results. Defaults: type 30, scripted effect/trigger 50, enum 500, static modifier 300." },
         vanilla: {
           type: "boolean",
-          description: "If true, return ONLY vanilla game definitions. If false (default), return mod + vanilla combined."
+          description: "Only for kind=type. If true, return vanilla definitions only; false (default) returns mod + vanilla."
         }
       },
-      required: ["typeName"]
+      required: ["kind"]
     },
     READ_PARALLEL,
   ),
@@ -315,45 +324,6 @@ export const GENERATED_MCP_TOOLS = [
       required: []
     },
     READ_LSP_CWT,
-  ),
-  defineTool(
-    "analyze_diagnostic_error",
-    "Classify an existing diagnostic or tool/write failure and return routing advice. Use after a write, validation, ReadTracker, or tool-argument failure. Prefer passing diagnosticsSnapshot/toolResult from get_diagnostics or a write tool so this does not re-query diagnostics. When a concrete identifier/sprite/sound/localisation key appears, the result tells the agent to verify it against project + vanilla sources; when LSP has no feedback, it avoids blind searches.",
-    {
-      type: "object",
-      properties: {
-        file: {
-          type: "string",
-          description: "Optional file where the diagnostic or failed tool operation occurred. Used only to scope a fallback get_diagnostics call if no snapshot is supplied."
-        },
-        errorCode: { type: "string", description: "Optional diagnostic code or compact error message." },
-        message: { type: "string", description: "Optional raw failure message from a tool or validation step." },
-        previousAttempt: { type: "string", description: "Optional summary of the last attempted fix. Helps detect repeated blind retries." },
-        toolName: {
-          type: "string",
-          description: "Optional name of the tool that failed, e.g. edit_file, write_localisation, get_diagnostics."
-        },
-        diagnosticsSnapshot: {
-          type: "object",
-          description: "Optional raw get_diagnostics result, write-tool diagnostics payload, or compact diagnostic object to classify without querying diagnostics again."
-        },
-        toolResult: { type: "object", description: "Optional raw failed tool result to classify without querying diagnostics again." }
-      },
-      required: []
-    },
-    READ_GLOBAL_CWT,
-  ),
-  defineTool(
-    "get_lsp_status",
-    "Get a lightweight CWTools LSP health and performance snapshot without listing diagnostics. Use this before or after heavy validation/completion work to inspect loading phase, validation queue depth, diagnostic freshness, memory/cache state, and recent completion latency/cache hits.",
-    {
-      type: "object",
-      properties: {
-        timeoutMs: { type: "number", description: "Optional status request timeout in milliseconds (default 5000, max 30000)." }
-      },
-      required: []
-    },
-    READ_LSP,
   ),
   defineTool(
     "get_ignored_diagnostics",
@@ -505,7 +475,7 @@ export const GENERATED_MCP_TOOLS = [
   ),
   defineTool(
     "explore_pdx_project",
-    "Primary semantic exploration for large Paradox projects: live CWTools type/reference graph with bounded nodes, edges, file facts, provenance and freshness. Use FIRST for connectivity and impact; follow with exact query_rules/query_scope/query_types/get_pdx_block before writing.",
+    "Primary semantic exploration for large Paradox projects: live CWTools type/reference graph with bounded nodes, edges, file facts, provenance and freshness. Use FIRST for connectivity and impact; follow with exact query_rules/query_scope/query_game_definitions/get_pdx_block before writing.",
     {
       type: "object",
       properties: {
@@ -711,12 +681,32 @@ export const GENERATED_MCP_TOOLS = [
     READ_PARALLEL,
   ),
   defineTool(
-    "get_pdx_block",
-    "Extract exactly one complete AST block by symbol name from the workspace or a configured game installation. Works with .txt (events, common), .gui (containerWindowType by name), and .gfx (pdxmesh by name). Returns 1-based startLine/endLine that can be passed directly to replace_lines. If the symbol is not found, the error response includes a full list of available symbols with line ranges so you can retry with the correct name.",
+    "get_semantic_catalog",
+    "Read the active CWTools semantic rule and definition-type catalog, including directory mappings used by visual relationship graphs. Returns live LSP data with explicit readiness; does not guess game identifiers.",
     {
       type: "object",
       properties: {
-        file: { type: "string", description: "Absolute path inside the workspace or a configured game installation." },
+        names: { type: "array", items: { type: "string" }, maxItems: 4000, description: "Optional rule aliases to return." },
+        definitionNames: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 4000,
+          description: "Optional definition-type filter for bounded visual graph requests."
+        },
+        includeDirectoryPaths: { type: "boolean", description: "Whether to include the potentially large directory catalog. Defaults to true." }
+      },
+      required: [],
+      additionalProperties: false
+    },
+    READ_LSP,
+  ),
+  defineTool(
+    "get_pdx_block",
+    "Extract exactly one complete AST block by symbol name from a workspace-contained file. Works with .txt (events, common), .gui (containerWindowType by name), and .gfx (pdxmesh by name). Returns 1-based startLine/endLine that can be passed directly to replace_lines. If the symbol is not found, the error response includes a full list of available symbols with line ranges so you can retry with the correct name. Host-side extraction does not read vanilla files outside the workspace.",
+    {
+      type: "object",
+      properties: {
+        file: { type: "string", description: "Path to a file inside the workspace." },
         symbol: {
           type: "string",
           description: "Exact symbol returned by document_symbols or another active typed lookup. If not found, the error lists available symbols and line ranges."
@@ -728,7 +718,7 @@ export const GENERATED_MCP_TOOLS = [
   ),
   defineTool(
     "verify_pdx_identifier",
-    "Verify whether a PDXScript identifier/localisation key exists using multiple independent sources: AST definition lookup, workspace symbols, optional query_types, and text search across mod + vanilla. Use this before saying a key/ID does not exist, before recreating a missing-looking definition, or after grep returns zero results.",
+    "Verify whether a PDXScript identifier/localisation key exists using multiple independent sources: AST definition lookup, workspace symbols, optional query_game_definitions, and text search across mod + vanilla. Use this before saying a key/ID does not exist, before recreating a missing-looking definition, or after grep returns zero results.",
     {
       type: "object",
       properties: {
@@ -815,21 +805,6 @@ export const GENERATED_MCP_TOOLS = [
     READ_PARALLEL,
   ),
   defineTool(
-    "get_completion_at",
-    "Get auto-completion suggestions and bounded context at a specific position through the active VS Code language provider. In Paradox projects, CWTools may enrich the result with game-aware scope and schema context.",
-    {
-      type: "object",
-      properties: {
-        file: { type: "string", description: "Absolute file path inside the workspace or a configured game installation." },
-        line: { type: "number", description: "Line number (0-based)" },
-        column: { type: "number", description: "Column number (0-based)" },
-        limit: { type: "number", description: "Max completions to return (default 30). Increase if you need to see more options." }
-      },
-      required: ["file", "line", "column"]
-    },
-    READ_PARALLEL_CWT,
-  ),
-  defineTool(
     "document_symbols",
     "Get symbols defined in a file as a hierarchical tree with 0-based line ranges from the active VS Code language provider. Use this first to understand file structure before choosing targeted reads.",
     {
@@ -886,164 +861,35 @@ export const GENERATED_MCP_TOOLS = [
     READ_LSP_CWT,
   ),
   defineTool(
-    "query_scripted_effects",
-    "Warning: MANDATORY before using any scripted_effect. Lists all scripted effects with name, scope constraints, and type. PDXscript effect names are frequently hallucinated - always verify here first.",
+    "find_asset_candidates",
+    "Find existing PDX sprite or sound/music asset identifiers in mod and vanilla game files before adding or repairing references. Returns verified names with source evidence; do not guess asset names.",
     {
       type: "object",
       properties: {
-        filter: {
+        kind: {
           type: "string",
-          description: "Optional substring filter on effect name. Without filter, results are limited to 50; with filter, up to 200."
+          enum: ["sprite", "sound"],
+          description: "Asset family: spriteType entries in .gfx, or sound/music assets in .asset files."
         },
-        limit: { type: "number", description: "Max results (default 50 without filter, 200 with filter)" }
-      },
-      required: []
-    },
-    READ_PARALLEL,
-  ),
-  defineTool(
-    "query_scripted_triggers",
-    "Warning: MANDATORY before using any scripted_trigger. Lists all scripted triggers with name, scope constraints, and type. Trigger names are frequently hallucinated - always verify here first.",
-    {
-      type: "object",
-      properties: {
-        filter: {
-          type: "string",
-          description: "Optional substring filter on trigger name. Without filter, results are limited to 50; with filter, up to 200."
-        },
-        limit: { type: "number", description: "Max results (default 50 without filter, 200 with filter)" }
-      },
-      required: []
-    },
-    READ_PARALLEL,
-  ),
-  defineTool(
-    "query_enums",
-    "Warning: MANDATORY before using any enum field. Query enum values from CWTools rules. Call with no enumName to list all enums, then query specific enum for values. Always verify - enum values are domain-specific.",
-    {
-      type: "object",
-      properties: {
-        enumName: {
-          type: "string",
-          description: "Exact enum name discovered from CWT/schema evidence. Leave empty to list all enum names."
-        },
-        limit: { type: "number", description: "Max values to return (default 500)" }
-      },
-      required: []
-    },
-    READ_PARALLEL,
-  ),
-  defineTool(
-    "query_static_modifiers",
-    "Warning: MANDATORY before using add_modifier. Lists static modifiers with categories. Modifier names are domain-specific - always verify. Dynamic/engine modifiers may not appear here - use query_rules(category=\"modifier\") as fallback.",
-    {
-      type: "object",
-      properties: {
-        filter: { type: "string", description: "Optional substring filter on modifier tag" },
-        limit: { type: "number", description: "Max results (default 300)" }
-      },
-      required: []
-    },
-    READ_PARALLEL,
-  ),
-  defineTool(
-    "query_variables",
-    "List all scripted variables (@variable_name = value) defined across the mod and vanilla. Use this to look up numeric constant values defined with @-prefix before using them in generated code.",
-    {
-      type: "object",
-      properties: { filter: { type: "string", description: "Optional substring filter on variable name" } },
-      required: []
-    },
-    READ_PARALLEL,
-  ),
-  defineTool(
-    "get_semantic_catalog",
-    "Read the active CWTools semantic rule and definition-type catalog, including directory mappings used by visual relationship graphs. Returns live LSP data with explicit readiness; does not guess game identifiers.",
-    {
-      type: "object",
-      properties: {
-        names: { type: "array", items: { type: "string" }, maxItems: 4000, description: "Optional rule aliases to return." },
-        definitionNames: {
-          type: "array",
-          items: { type: "string" },
-          maxItems: 4000,
-          description: "Optional definition-type filter for bounded visual graph requests."
-        },
-        includeDirectoryPaths: { type: "boolean", description: "Whether to include the potentially large directory catalog. Defaults to true." }
-      },
-      required: [],
-      additionalProperties: false
-    },
-    READ_LSP,
-  ),
-  defineTool(
-    "get_entity_info",
-    "Get deep structural info from the CWTools cache, including referenced types, variables, classified rule blocks, and saved scopes. Use it to understand file dependencies before modification.",
-    {
-      type: "object",
-      properties: {
-        file: {
-          type: "string",
-          description: "Absolute path to a parsed file inside the workspace or a configured game installation."
-        }
-      },
-      required: ["file"]
-    },
-    READ_PARALLEL,
-  ),
-  defineTool(
-    "find_sprite_candidates",
-    "Find existing PDX spriteType candidates (GFX_*) in the mod workspace and/or vanilla .gfx files. Use this for diagnostics like \"Expected value of type sprite\" before changing picture/icon/sprite fields. Returns verified sprite names plus texturefile and source; do not guess GFX names.",
-    {
-      type: "object",
-      properties: {
         query: {
           type: "string",
-          description: "Semantic search terms derived from the surrounding project content or invalid asset value."
+          description: "Semantic search terms derived from surrounding content or the invalid asset value."
         },
-        currentValue: { type: "string", description: "The current invalid or desired sprite value, used to derive fallback search terms." },
+        currentValue: { type: "string", description: "The current invalid or desired asset value, used to derive fallback search terms." },
         fieldName: {
           type: "string",
-          description: "Field being repaired, e.g. \"picture\", \"icon\", \"spriteType\". Helps rank event pictures vs icons."
+          description: "Field being repaired, such as picture, icon, spriteType, show_sound, sound, or music. Helps rank candidates."
         },
         file: { type: "string", description: "Optional file containing the diagnostic, for context only." },
         line: { type: "number", description: "Optional diagnostic line number, for context only." },
         searchContext: {
           type: "string",
           enum: ["mod", "vanilla", "both"],
-          description: "Where to search. Defaults to \"both\"; project sprites are ranked before vanilla."
+          description: "Where to search. Defaults to both; project assets are ranked before vanilla."
         },
         limit: { type: "number", description: "Maximum candidates to return (default 20, max 50)." }
       },
-      required: []
-    },
-    READ_PARALLEL,
-  ),
-  defineTool(
-    "find_sound_candidates",
-    "Find existing Clausewitz sound/music asset candidates in mod and/or vanilla .asset files. Use this for diagnostics or fields like `show_sound = ...`, `sound = ...`, or missing sound references before editing. Returns verified asset names plus file references and source; do not guess sound asset names.",
-    {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "Semantic search terms derived from surrounding content or the invalid sound name." },
-        currentValue: {
-          type: "string",
-          description: "The current invalid or desired sound asset value, e.g. \"event_alien_signal\". Used to derive fallback search terms."
-        },
-        fieldName: {
-          type: "string",
-          description: "Field being repaired, e.g. \"show_sound\", \"sound\", \"music\". Helps rank event sounds vs UI sounds."
-        },
-        file: { type: "string", description: "Optional file containing the diagnostic, for context only." },
-        line: { type: "number", description: "Optional diagnostic line number, for context only." },
-        searchContext: {
-          type: "string",
-          enum: ["mod", "vanilla", "both"],
-          description: "Where to search. Defaults to \"both\"; project assets are ranked before vanilla."
-        },
-        limit: { type: "number", description: "Maximum candidates to return (default 20, max 50)." }
-      },
-      required: []
+      required: ["kind"]
     },
     READ_PARALLEL,
   ),

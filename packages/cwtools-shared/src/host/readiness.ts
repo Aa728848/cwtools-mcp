@@ -13,28 +13,21 @@ export interface LspReadiness {
 // Semantic tools that need the game fully loaded to return trustworthy results.
 // get_pdx_block is excluded: it is plain in-workspace text extraction.
 export const LOAD_DEPENDENT_TOOLS: ReadonlySet<string> = new Set([
-  'query_types',
+  'query_game_definitions',
   'query_rules',
   'query_cwt_schema',
   'search_rule_capabilities',
   'explain_scope',
   'parse_pdx_fragment',
   'query_scope',
-  'get_completion_at',
   'go_to_definition',
   'explore_pdx_project',
   'find_references',
+  'get_semantic_catalog',
   'get_diagnostics',
   'gui_draft',
   'ship_design_draft',
   'static_galaxy_draft',
-  'query_scripted_effects',
-  'query_scripted_triggers',
-  'query_enums',
-  'query_static_modifiers',
-  'query_variables',
-  'get_entity_info',
-  'get_semantic_catalog',
 ]);
 
 export const READINESS_LOADING_WARNING =

@@ -31,7 +31,7 @@ describe('MCP domain-write policy contract', () => {
   it('rejects full-game tools in CWT-only mode even when cached by a client', async () => {
     const host = createTestHost();
     host.projectKind = 'cwt-only';
-    const result = await createToolCallHandler(host)('query_types', { typeName: 'ship_size' });
+    const result = await createToolCallHandler(host)('query_game_definitions', { kind: 'type', typeName: 'ship_size' });
     expect(result.ok).to.equal(false);
     expect(result.error?.code).to.equal('tool_not_available_in_cwt_only');
   });

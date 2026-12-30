@@ -1,4 +1,5 @@
 import type { ToolRegistryMetadata } from './registry';
+import type { IndexQueryResult } from '../host/indexing';
 
 export type JsonObject = Record<string, unknown>;
 
@@ -41,6 +42,32 @@ export interface SharedToolResult<T = unknown> {
   // Live load-readiness attached by the MCP adapter for load-dependent tools
   // (see host/readiness.ts). Optional and additive.
   readiness?: import('../host/readiness').LspReadiness;
+}
+
+/** Map an index result into the shared tool-result contract without hiding failures. */
+export function indexResultState(
+  data: Pick<IndexQueryResult<unknown>, 'status' | 'error'>,
+): Pick<SharedToolResult, 'ok' | 'status' | 'error'> {
+  const status: SharedToolResult['status'] = data.status === 'ready'
+    ? 'ready'
+    : data.status === 'partial'
+      ? 'partial'
+      : data.status === 'error'
+        ? 'error'
+        : data.status === 'unavailable'
+          ? 'unavailable'
+          : 'loading';
+  const ok = status !== 'error' && status !== 'unavailable';
+  return {
+    ok,
+    status,
+    error: ok
+      ? undefined
+      : {
+          code: status === 'unavailable' ? 'index_unavailable' : 'index_error',
+          message: data.error?.trim() || (status === 'unavailable' ? 'The workspace index is unavailable.' : 'The workspace index query failed.'),
+        },
+  };
 }
 
 export function toolUnavailable(tool: string, message: string, nextSteps: string[] = []): SharedToolResult {

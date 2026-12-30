@@ -1,7 +1,7 @@
 import * as path from 'path';
 import type { HostServices } from '../host/hostServices';
 import { isPathInsideOrEqual, resolveWorkspacePath } from '../safety/paths';
-import { toolDenied, type SharedToolResult } from './schema';
+import { indexResultState, toolDenied, type SharedToolResult } from './schema';
 import { toFileUri } from './pdxWrites';
 
 interface PositionLike {
@@ -89,55 +89,6 @@ const SYMBOL_KINDS = [
   'TypeParameter',
 ];
 
-export async function getCompletionAtWithHost(
-  host: HostServices,
-  args: { file: string; line: number; column: number; limit?: number },
-): Promise<SharedToolResult> {
-  const resolution = resolveReadableFile(host, args.file);
-  if ('error' in resolution) return resolution.error;
-
-  const limit = clampNumber(args.limit, 30, 1, 200);
-  const fileUri = toFileUri(resolution.resolvedPath);
-  const localContext = await buildLocalCompletionContext(host, resolution.resolvedPath, args.line, args.column);
-  const rawContext = await host.lsp.executeCommand<Record<string, unknown>>(
-    'cwtools.ai.getCompletionContext',
-    [fileUri, args.line, args.column],
-    { timeoutMs: 5_000 },
-  );
-  const contextUnavailable = isUnavailable(rawContext);
-  const context = !contextUnavailable && rawContext && typeof rawContext === 'object' && rawContext.ok === true
-    ? { ...localContext, ...rawContext, source: 'cwtools.ai.getCompletionContext' }
-    : localContext;
-  const diagnostics = await host.diagnostics.getDiagnostics({ file: resolution.resolvedPath }).catch(() => undefined);
-
-  const completionResult = await requestLsp(host, 'textDocument/completion', {
-    textDocument: { uri: fileUri },
-    position: { line: args.line, character: args.column },
-    context: { triggerKind: 1 },
-  }, 10_000);
-  const completions = normalizeCompletions(completionResult.data).slice(0, limit);
-
-  return {
-    ok: !completionResult.unavailable || completions.length > 0,
-    status: completionResult.unavailable && completions.length === 0 ? 'unavailable' : 'ready',
-    source: completionResult.unavailable ? 'cwtools-completion-context' : 'cwtools-lsp-completion',
-    data: {
-      completions,
-      context,
-      totalAvailable: normalizeCompletions(completionResult.data).length,
-      freshness: diagnostics?.freshness,
-      diagnosticsStatus: diagnostics?.status,
-      candidateSource: completionResult.unavailable ? 'local_context_only' : 'textDocument/completion',
-      ...(completionResult.unavailable ? {
-        _warning: 'Completion provider is unavailable; returning local position context only.',
-        _nextSteps: ['Start CWTools LSP, wait for diagnostics to become fresh, then retry get_completion_at.'],
-      } : {}),
-    },
-    error: completionResult.unavailable && completions.length === 0
-      ? { code: 'lsp_unavailable', message: completionResult.message ?? 'Completion provider is unavailable.' }
-      : undefined,
-  };
-}
 
 export async function documentSymbolsWithHost(
   host: HostServices,
@@ -162,7 +113,16 @@ export async function documentSymbolsWithHost(
   }
 
   const read = await host.filesystem.readTextFile(resolution.resolvedPath);
-  const symbols = read.exists ? inferDocumentSymbolsFromText(read.hasBom ? read.content.slice(1) : read.content) : [];
+  if (!read.exists) {
+    return {
+      ok: false,
+      status: 'error',
+      source: 'cwtools-node-symbols',
+      data: { symbols: [], lineNumberBase: 0, source: 'cwtools-node-symbols' },
+      error: { code: 'file_not_found', message: `File not found: ${resolution.resolvedPath}` },
+    };
+  }
+  const symbols = inferDocumentSymbolsFromText(read.hasBom ? read.content.slice(1) : read.content);
   return {
     ok: true,
     status: 'ready',
@@ -203,18 +163,8 @@ export async function workspaceSymbolsWithHost(
 
   if (host.indexing) {
     const indexed = await host.indexing.queryWorkspace({ name: query, limit });
-    const status: SharedToolResult['status'] = indexed.status === 'ready'
-      ? 'ready'
-      : indexed.status === 'partial'
-        ? 'partial'
-        : indexed.status === 'error'
-          ? 'error'
-          : indexed.status === 'unavailable'
-            ? 'unavailable'
-            : 'loading';
     return {
-      ok: true,
-      status,
+      ...indexResultState(indexed),
       source: 'cwtools-index',
       data: {
         symbols: indexed.entries.map(entry => ({
@@ -453,27 +403,6 @@ function resolveReadableFile(host: HostServices, file: string): {
   return { ok: true, resolvedPath: resolution.resolvedPath };
 }
 
-async function buildLocalCompletionContext(
-  host: HostServices,
-  filePath: string,
-  line: number,
-  column: number,
-): Promise<Record<string, unknown>> {
-  const read = await host.filesystem.readTextFile(filePath);
-  const content = read.hasBom ? read.content.slice(1) : read.content;
-  const lines = content.split(/\r?\n/);
-  const lineText = lines[line] ?? '';
-  const boundedColumn = Math.max(0, Math.min(column, lineText.length));
-  const linePrefix = lineText.slice(0, boundedColumn);
-  return {
-    file: filePath,
-    line,
-    column,
-    linePrefix,
-    tokenPrefix: linePrefix.match(/[A-Za-z0-9_.:-]+$/)?.[0],
-    source: 'local_text_context',
-  };
-}
 
 async function requestLsp(
   host: HostServices,
@@ -575,30 +504,6 @@ function normalizeLocations(value: unknown, workspaceRoot: string): Array<{
   }).filter(location => location.file.length > 0);
 }
 
-function normalizeCompletions(value: unknown): Array<Record<string, unknown>> {
-  const rawItems = Array.isArray(value)
-    ? value
-    : Array.isArray(asRecord(value).items)
-      ? asRecord(value).items as unknown[]
-      : [];
-  return rawItems.map(item => {
-    const record = asRecord(item);
-    const labelRecord = asRecord(record.label);
-    const textEdit = asRecord(record.textEdit);
-    return {
-      label: typeof record.label === 'string' ? record.label : String(labelRecord.label ?? ''),
-      kind: kindName(record.kind),
-      description: typeof record.detail === 'string' ? record.detail : undefined,
-      insertText: typeof record.insertText === 'string'
-        ? record.insertText
-        : typeof textEdit.newText === 'string'
-          ? textEdit.newText
-          : undefined,
-      filterText: typeof record.filterText === 'string' ? record.filterText : undefined,
-      sortText: typeof record.sortText === 'string' ? record.sortText : undefined,
-    };
-  }).filter(item => String(item.label).length > 0);
-}
 
 async function textSearchReferences(
   host: HostServices,
@@ -711,6 +616,7 @@ function uriToPath(uri: string): string {
 }
 
 function isUnavailable(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
   const record = asRecord(value);
   const error = asRecord(record.error);
   return record.status === 'unavailable' || error.code === 'lsp_unavailable';

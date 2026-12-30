@@ -1,7 +1,7 @@
 import type { HostServices } from '../host/hostServices';
 import { queryInterfaceKnowledge } from '../knowledge/interfaceKnowledge';
 import { searchRuleCapabilitiesWithHost, type SearchRuleCapabilitiesResult } from '../knowledge/rules';
-import type { SharedToolResult } from './schema';
+import { indexResultState, type SharedToolResult } from './schema';
 import { solveScopeBridge, type ScopeBridgeCandidate } from './scopeBridge';
 import { queryDefinitionByNameWithHost, workspaceSymbolsWithHost } from './symbols';
 
@@ -118,11 +118,18 @@ export async function findAssetCandidatesWithHost(
     }
   }
   const sorted = [...candidates.values()].sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).slice(0, limit);
-  const status = packs.some(pack => pack.status === 'error' || pack.status === 'unavailable') ? 'partial' : 'ready';
+  const states = packs.map(pack => indexResultState(pack));
+  const allFailed = states.length > 0 && states.every(state => !state.ok);
+  const status: SharedToolResult['status'] = allFailed
+    ? (states.every(state => state.status === 'unavailable') ? 'unavailable' : 'error')
+    : states.some(state => state.status !== 'ready')
+      ? 'partial'
+      : 'ready';
   return {
-    ok: true,
+    ok: !allFailed,
     status,
     source: 'cwtools-index',
+    error: allFailed ? states.find(state => state.error)?.error : undefined,
     data: {
       query,
       candidates: sorted,
@@ -140,12 +147,21 @@ export async function getIgnoredDiagnosticsWithHost(host: HostServices): Promise
   const ignoredKeys = (await host.diagnosticSettings.getIgnoredKeys()).map(key => key.trim()).filter(Boolean).sort();
   const diagnostics = await host.diagnostics.getDiagnostics({ limit: 1000 }).catch(() => undefined);
   const all = diagnostics?.diagnostics ?? [];
+  const auditAvailable = diagnostics?.ok === true && diagnostics.status === 'fresh';
   const audit = ignoredKeys.map(key => {
     const lower = key.toLowerCase();
     const hits = all.filter(item => (item.code ?? '').toLowerCase() === lower || item.message.toLowerCase().includes(lower) || (item.source ?? '').toLowerCase().includes(lower));
-    return { key, stillHits: hits.length > 0, matchCount: hits.length, category: hits.length > 0 ? 'matched' : 'unmatched' };
+    return {
+      key,
+      stillHits: auditAvailable ? hits.length > 0 : null,
+      matchCount: auditAvailable ? hits.length : null,
+      category: auditAvailable ? (hits.length > 0 ? 'matched' : 'unmatched') : 'audit_unavailable',
+    };
   });
-  return result({ success: true, count: ignoredKeys.length, ignoredKeys, audit }, 'cwtools-diagnostics');
+  return {
+    ...result({ success: true, count: ignoredKeys.length, ignoredKeys, audit, auditAvailable }, 'cwtools-diagnostics'),
+    warnings: auditAvailable ? undefined : ['Ignored diagnostic keys were read, but the current diagnostic list is not fresh; match status is unknown.'],
+  };
 }
 
 export async function removeIgnoredDiagnosticWithHost(host: HostServices, args: Record<string, unknown>): Promise<SharedToolResult> {
@@ -162,7 +178,8 @@ function collectMatches(value: unknown, identifier: string, matches: Array<Recor
   const record = asRecord(value);
   if (Object.keys(record).length === 0) return;
   const name = ['name', 'id', 'symbolName', 'key'].map(key => record[key]).find(item => typeof item === 'string');
-  if (typeof name === 'string' && name.toLowerCase() === identifier.toLowerCase()) matches.push(record);
+  const isEnvelope = ['matches', 'symbols', 'entries', 'candidates'].some(key => Array.isArray(record[key]));
+  if (!isEnvelope && typeof name === 'string' && name.toLowerCase() === identifier.toLowerCase()) matches.push(record);
   for (const item of Object.values(record).slice(0, 100)) {
     if (typeof item === 'object' && item !== null) collectMatches(item, identifier, matches, depth + 1);
   }
@@ -177,35 +194,66 @@ export async function verifyPdxIdentifierWithHost(host: HostServices, args: Reco
     queryDefinitionByNameWithHost(host, { symbolName: identifier }).catch(error => ({ ok: false, error })),
     workspaceSymbolsWithHost(host, { query: identifier, limit }).catch(error => ({ ok: false, error })),
   ]);
+  const failedDetails = (value: unknown) => {
+    const record = asRecord(value);
+    const error = asRecord(record.error);
+    return { record, code: typeof error.code === 'string' ? error.code : '', message: typeof error.message === 'string' ? error.message : '' };
+  };
+  const definitionState = failedDetails(definition);
+  const definitionComplete = definition.ok === true
+    || (definitionState.record.status === 'error' && definitionState.code === 'definition_not_found' && definitionState.record.source === 'cwtools-lsp-definition');
   const matches: Array<Record<string, unknown>> = [];
   const definitionData = 'data' in definition ? definition.data : undefined;
   const symbolsData = 'data' in symbols ? symbols.data : undefined;
   collectMatches(definitionData, identifier, matches);
   collectMatches(symbolsData, identifier, matches);
   const evidence = [
-    { source: 'go_to_definition', status: definition.ok ? 'found' : 'not_found', summary: definition.ok ? 'Definition lookup returned an exact match.' : 'No authoritative definition match.' },
-    { source: 'workspace_symbols', status: symbols.ok && collectSymbolMatch(symbolsData, identifier) ? 'found' : 'not_found', summary: 'Workspace symbol lookup completed.' },
+    { source: 'go_to_definition', status: definition.ok ? 'found' : definitionComplete ? 'not_found' : 'inconclusive', summary: definitionComplete ? 'Definition lookup completed.' : 'Definition lookup did not complete; absence was not inferred.' },
+    { source: 'workspace_symbols', status: symbols.ok && collectSymbolMatch(symbolsData, identifier) ? 'found' : symbols.ok ? 'not_found' : 'inconclusive', summary: symbols.ok ? 'Workspace symbol lookup completed.' : 'Workspace symbol lookup did not complete.' },
   ];
+  let typedComplete = false;
   if (typeName) {
-    const typed = await host.lsp.executeCommand('cwtools.ai.queryTypes', [typeName, identifier, limit, args.includeVanilla !== false]);
-    collectMatches(typed, identifier, matches);
-    evidence.push({ source: 'query_types', status: matches.length > 0 ? 'found' : 'not_found', summary: 'Queried exact ' + typeName + ' instances.' });
+    try {
+      const typed = await host.lsp.executeCommand('cwtools.ai.queryTypes', [typeName, identifier, limit, args.includeVanilla !== false]);
+      const typedState = failedDetails(typed);
+      typedComplete = typed !== null && typed !== undefined && typeof typed === 'object' && typedState.record.ok !== false && typedState.record.status !== 'unavailable' && typedState.record.status !== 'error' && typedState.record.status !== 'loading';
+      const typedMatches: Array<Record<string, unknown>> = [];
+      collectMatches(typed, identifier, typedMatches);
+      matches.push(...typedMatches);
+      evidence.push({ source: 'query_game_definitions', status: typedMatches.length > 0 ? 'found' : typedComplete ? 'not_found' : 'inconclusive', summary: typedComplete ? 'Queried exact ' + typeName + ' instances.' : 'Type query did not complete.' });
+    } catch (error) {
+      evidence.push({ source: 'query_game_definitions', status: 'inconclusive', summary: error instanceof Error ? error.message : 'Type query failed.' });
+    }
   }
   if (host.indexing) {
     const indexed = await host.indexing.queryWorkspace({ name: identifier, exact: true, origin: args.includeVanilla === false ? 'workspace' : 'both', limit });
+    const indexedState = indexResultState(indexed);
     matches.push(...indexed.entries.map(entry => ({ ...entry })));
-    evidence.push({ source: 'workspace_index', status: indexed.entries.length > 0 ? 'found' : 'not_found', summary: 'Exact indexed identifier lookup completed.' });
+    evidence.push({ source: 'workspace_index', status: indexed.entries.length > 0 ? 'found' : indexedState.ok ? 'not_found' : 'inconclusive', summary: indexedState.ok ? 'Exact indexed identifier lookup completed.' : 'Exact indexed identifier lookup did not complete.' });
   }
   const found = matches.length > 0 || evidence.some(item => item.status === 'found');
-  return result({
-    identifier,
-    status: found ? 'found' : 'not_found',
-    confidence: definition.ok || typeName ? 'high' : 'medium',
-    canTreatAsMissing: !found,
-    evidence,
-    matches: matches.slice(0, limit),
-    nextSteps: found ? [] : ['Only treat this as missing for the current project, selected type, and loaded vanilla context.'],
-  }, 'cwtools-verify-id');
+  const authoritativeComplete = definitionComplete || Boolean(typeName && typedComplete);
+  const conclusive = found || authoritativeComplete;
+  return {
+    ok: conclusive,
+    status: conclusive ? 'ready' : 'partial',
+    source: 'cwtools-verify-id',
+    data: {
+      identifier,
+      status: found ? 'found' : authoritativeComplete ? 'not_found' : 'inconclusive',
+      confidence: found ? (definition.ok || (typeName && typedComplete) ? 'high' : 'medium') : authoritativeComplete ? 'high' : 'unknown',
+      canTreatAsMissing: !found && authoritativeComplete,
+      evidence,
+      matches: matches.slice(0, limit),
+      nextSteps: found ? [] : authoritativeComplete
+        ? ['Only treat this as missing for the current project, selected type, and loaded vanilla context.']
+        : ['Do not infer absence: definition/type lookup did not complete. Retry after the language server or index is ready.'],
+    },
+    error: conclusive ? undefined : {
+      code: 'verification_incomplete',
+      message: 'Definition/type lookup did not complete; the identifier was not proven present or absent.',
+    },
+  };
 }
 
 function collectSymbolMatch(data: unknown, identifier: string): boolean {

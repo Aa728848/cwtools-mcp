@@ -95,7 +95,7 @@ an inconclusive game uses generic `paradox` mode with no Stellaris rules/cache;
 markers but does not invent a game or select among multiple child projects.
 
 CWT-only mode starts the LSP as `cwt` and exposes only `get_diagnostics`,
-`analyze_diagnostic_error`, `get_completion_at`, `document_symbols`,
+`document_symbols`,
 `workspace_symbols`, `go_to_definition`, and `find_references`. Other cached tool
 calls fail with `tool_not_available_in_cwt_only`; skill resources remain available.
 
@@ -234,8 +234,7 @@ server 条目：
 `paradox` 模式；`--game` 可显式指定游戏。`--force-start` 允许无标记项目进入通用模式，
 但不会伪造游戏，也不会从多个子项目中任选一个。
 
-CWT-only 模式以 `cwt` 启动 LSP，只暴露 `get_diagnostics`、
-`analyze_diagnostic_error`、`get_completion_at`、`document_symbols`、
+CWT-only 模式以 `cwt` 启动 LSP，只暴露 `get_diagnostics`、`document_symbols`、
 `workspace_symbols`、`go_to_definition` 和 `find_references`。其他缓存工具调用返回
 `tool_not_available_in_cwt_only`；技能资源仍然可用。
 

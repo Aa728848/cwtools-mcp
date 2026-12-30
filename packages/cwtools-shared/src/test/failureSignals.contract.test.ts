@@ -44,8 +44,8 @@ describe('tool failure signals', () => {
   it('treats an LSP command answer of ok:false as a failure, not an empty success', async () => {
     const result = await defaultSharedToolDispatcher(
       host({ lsp: { async executeCommand() { return { ok: false, status: 'error', error: 'No such type.' } as never; } } }),
-      'query_types',
-      { typeName: 'definitely_not_a_type' },
+      'query_game_definitions',
+      { kind: 'type', typeName: 'definitely_not_a_type' },
     );
     expect(result.ok).to.equal(false);
     expect(result.status).to.equal('error');

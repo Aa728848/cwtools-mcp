@@ -59,7 +59,7 @@ describe('MCP vanilla cache contract', () => {
     const dispatcher: SharedToolDispatcher = async () => ({ ok: true, status: 'ready', source: 'test', data: {} });
     const handler = createToolCallHandler(createTestHost(status), dispatcher);
 
-    const result = await handler('query_types', { typeName: 'building' }) as { vanillaCache?: VanillaCacheStatus; warnings?: string[] };
+    const result = await handler('query_game_definitions', { kind: 'type', typeName: 'building' }) as { vanillaCache?: VanillaCacheStatus; warnings?: string[] };
     expect(result.vanillaCache).to.deep.equal(status);
     expect(result.warnings).to.include(VANILLA_UNAVAILABLE_WARNING);
   });

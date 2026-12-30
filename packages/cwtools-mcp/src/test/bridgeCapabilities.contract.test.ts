@@ -20,8 +20,14 @@ describe('MCP bridge capability fallback contract', () => {
   });
 
   it('uses the generated CWT capability metadata when an older bridge has no project field', () => {
-    expect(fallbackBridgeTools(project('cwt-only'), false).map(tool => tool.name)).to.have.length(7);
-    expect(localBridgeToolDenied(project('cwt-only'), 'query_types')?.error?.code)
+    expect(fallbackBridgeTools(project('cwt-only'), false).map(tool => tool.name)).to.deep.equal([
+      'get_diagnostics',
+      'document_symbols',
+      'workspace_symbols',
+      'go_to_definition',
+      'find_references',
+    ]);
+    expect(localBridgeToolDenied(project('cwt-only'), 'query_game_definitions')?.error?.code)
       .to.equal('tool_not_available_in_cwt_only');
     expect(localBridgeToolDenied(project('cwt-only'), 'get_diagnostics')).to.equal(undefined);
     expect(fallbackBridgeResources(project('cwt-only')).map(resource => resource.uri)).to.deep.equal([

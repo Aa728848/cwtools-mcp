@@ -33,7 +33,7 @@ describe('MCP tool routing contract', () => {
     const host = createTestHost();
     host.projectGameId = 'paradox';
     const dispatcher: SharedToolDispatcher = async () => ({ ok: true, status: 'ready', source: 'test' });
-    const result = await createToolCallHandler(host, dispatcher)('query_types', { typeName: 'unknown' });
+    const result = await createToolCallHandler(host, dispatcher)('query_game_definitions', { kind: 'type', typeName: 'unknown' });
     expect(result.warnings?.join('\n')).to.include('Generic Paradox mode');
   });
 

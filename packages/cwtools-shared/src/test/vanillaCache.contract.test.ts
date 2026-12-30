@@ -23,7 +23,7 @@ describe('vanilla cache annotation contract', () => {
 
   it('warns and tags provenance when vanilla data is unavailable for a dependent tool', () => {
     const status: VanillaCacheStatus = { available: false, source: 'mod_only', reason: 'none' };
-    const result = annotateVanillaCache('query_types', READY, status) as SharedToolResult & {
+    const result = annotateVanillaCache('query_game_definitions', READY, status) as SharedToolResult & {
       vanillaCache?: VanillaCacheStatus;
     };
     expect(result.vanillaCache).to.deep.equal(status);
@@ -51,7 +51,7 @@ describe('vanilla cache annotation contract', () => {
   });
 
   it('is a no-op when the host reports no vanilla cache status', () => {
-    const result = annotateVanillaCache('query_types', READY, undefined);
+    const result = annotateVanillaCache('query_game_definitions', READY, undefined);
     expect(result).to.deep.equal(READY);
   });
 });

@@ -29,14 +29,14 @@ describe('lsp readiness contract', () => {
 
   it('rewrites an empty load-dependent result to loading while not ready', () => {
     const notReady: LspReadiness = { ready: false, phase: 'vanilla_cache', inProgress: true };
-    const r = annotateReadiness('query_types', EMPTY_OK, notReady) as SharedToolResult & { readiness?: LspReadiness };
+    const r = annotateReadiness('query_game_definitions', EMPTY_OK, notReady) as SharedToolResult & { readiness?: LspReadiness };
     expect(r.status).to.equal('loading');
     expect(r.readiness).to.deep.equal(notReady);
     expect(r.warnings).to.include(READINESS_LOADING_WARNING);
   });
 
   it('passes through an empty result once ready (empty means empty)', () => {
-    const r = annotateReadiness('query_types', EMPTY_OK, { ready: true }) as SharedToolResult & { readiness?: LspReadiness };
+    const r = annotateReadiness('query_game_definitions', EMPTY_OK, { ready: true }) as SharedToolResult & { readiness?: LspReadiness };
     expect(r.status).to.equal('ready');
     expect(r.readiness?.ready).to.equal(true);
     expect(r.warnings ?? []).to.not.include(READINESS_LOADING_WARNING);
@@ -45,7 +45,7 @@ describe('lsp readiness contract', () => {
   it('does not touch tools that do not depend on the game load', () => {
     expect(LOAD_DEPENDENT_TOOLS.has('explore_pdx_project')).to.equal(true);
     expect(LOAD_DEPENDENT_TOOLS.has('gui_draft')).to.equal(true);
-    expect(LOAD_DEPENDENT_TOOLS.has('get_semantic_catalog')).to.equal(true);
+    expect(LOAD_DEPENDENT_TOOLS.has('query_game_definitions')).to.equal(true);
     expect(LOAD_DEPENDENT_TOOLS.has('get_pdx_block')).to.equal(false);
     const r = annotateReadiness('get_pdx_block', EMPTY_OK, { ready: false });
     expect(r).to.deep.equal(EMPTY_OK);

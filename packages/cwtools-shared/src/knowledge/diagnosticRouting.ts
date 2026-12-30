@@ -50,7 +50,7 @@ export function analyzeDiagnosticKnowledge(query: DiagnosticKnowledgeQuery): Dia
       code,
       category: 'scope',
       explanation: 'The diagnostic appears related to an invalid or unexpected scope.',
-      suggestedTools: ['query_scope', 'query_cwt_schema', 'query_rules', 'get_completion_at'],
+      suggestedTools: ['query_scope', 'query_cwt_schema', 'query_rules'],
       nextSteps: [
         'Query the scope at the failing position.',
         'Verify valid scope changes or trigger/effect syntax before editing.',

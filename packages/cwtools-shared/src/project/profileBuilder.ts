@@ -283,7 +283,7 @@ export function buildProjectProfile(workspaceRoot: string): ProjectProfile {
     const guidanceCards = buildGuidanceCards(profileBase);
     const efficiencyHints = [
         'Call query_project_profile(section="summary") before broad workspace scans.',
-        'Use query_cwt_schema or get_completion_at before inventing common/ entity fields or block shapes.',
+        'Use query_cwt_schema before inventing common/ entity fields or block shapes.',
         'Use query_project_knowledge for complex cross-subsystem work, then explore_pdx_project/query_workspace_index/go_to_definition for live exact evidence.',
         'Use targeted guidance cards from the profile instead of injecting full project files.',
         'Keep CWTOOLS.md for human-edited rules; use profile.json for machine routing facts.',
@@ -466,7 +466,7 @@ function buildGuidanceCards(profile: Omit<ProjectProfile, 'guidanceCards' | 'eff
         ].join('\n'),
         assets: [
             'Asset guidance:',
-            '- Use find_sprite_candidates/find_sound_candidates with searchContext="both" before replacing asset references.',
+            '- Use find_asset_candidates with kind="sprite" or kind="sound" and searchContext="both" before replacing asset references.',
             '- Never invent GFX_* or sound names; use verified project or vanilla definitions.',
             '- Check interface, gfx, and sound directories from the profile before scanning everything.',
         ].join('\n'),

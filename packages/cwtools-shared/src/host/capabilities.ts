@@ -86,12 +86,10 @@ export const REQUIRED_BACKEND_COMMANDS: readonly string[] = [
   'cwtools.ai.revalidateFiles',
   // Candidate overlay validation before a domain write is committed.
   'cwtools.ai.validateOverlay',
-  // Completion, symbols and navigation.
-  'cwtools.ai.getCompletionContext',
+  // Symbols and navigation.
   'cwtools.ai.getScopeAtPosition',
   'cwtools.ai.queryDefinition',
   'cwtools.ai.queryDefinitionByName',
-  'cwtools.ai.getEntityInfo',
   'cwtools.ai.getSemanticCatalog',
   // Semantic model and project graph.
   'cwtools.ai.queryTypes',

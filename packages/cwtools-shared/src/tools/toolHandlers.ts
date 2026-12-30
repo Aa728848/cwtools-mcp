@@ -1,6 +1,5 @@
 import type { HostServices } from '../host/hostServices';
 import { throwIfAborted } from '../host/lsp';
-import { analyzeDiagnosticKnowledge } from '../knowledge/diagnosticRouting';
 import {
   explainScopeWithHost,
   queryCwtSchemaWithHost,
@@ -19,10 +18,9 @@ import { guiDraftWithHost } from './guiDraft';
 import { shipDesignDraftWithHost, staticGalaxyDraftWithHost } from './shipGalaxyDraft';
 import { convertAudioWithHost, convertImageToDdsWithHost, deployModAssetWithHost } from './mediaWrites';
 import { executeTargetingWeightQuery } from './targetingWeights';
-import { toolUnavailable, type SharedToolResult } from './schema';
+import { indexResultState, toolUnavailable, type SharedToolResult } from './schema';
 import {
   documentSymbolsWithHost,
-  getCompletionAtWithHost,
   queryDefinitionByNameWithHost,
   queryDefinitionWithHost,
   queryReferencesWithHost,
@@ -63,6 +61,20 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
+}
+
+function ideResult(source: string, data: unknown): SharedToolResult {
+  const record = asRecord(data);
+  if (record.success === false || record.ok === false) {
+    return {
+      ok: false,
+      status: 'error',
+      source,
+      data,
+      error: { code: 'ide_operation_failed', message: errorMessageOf(record) },
+    };
+  }
+  return { ok: true, status: 'ready', source, data };
 }
 
 async function executeLspTool(
@@ -129,18 +141,8 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
         ]);
       }
       const data = await host.indexing.queryWorkspace(args);
-      const status: SharedToolResult['status'] = data.status === 'ready'
-        ? 'ready'
-        : data.status === 'partial'
-          ? 'partial'
-          : data.status === 'error'
-            ? 'error'
-            : data.status === 'unavailable'
-              ? 'unavailable'
-              : 'loading';
       return {
-        ok: true,
-        status,
+        ...indexResultState(data),
         source: 'cwtools-index',
         data,
       };
@@ -277,19 +279,17 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
           )
         : undefined;
       return {
-        ok: true,
-        status: 'ready',
+        ...indexResultState(data),
         source: 'cwtools-index',
         data: semanticAudit ? { ...data, semanticAudit } : data,
+        ...(semanticAudit && !semanticAudit.ok ? {
+          ok: false,
+          status: semanticAudit.status,
+          error: semanticAudit.error ?? { code: 'localisation_audit_failed', message: 'The localisation audit query failed.' },
+        } : {}),
       };
     }
 
-    case 'get_lsp_status':
-      return lspTool(
-        'cwtools.ai.getValidationStatus',
-        [],
-        'Start the CWTools LSP process before requesting its status.',
-      );
 
     case 'get_ignored_diagnostics':
       return getIgnoredDiagnosticsWithHost(host);
@@ -319,16 +319,6 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
         };
       }
 
-    case 'analyze_diagnostic_error':
-      return {
-        ok: true,
-        status: 'ready',
-        source: 'cwtools-knowledge',
-        data: analyzeDiagnosticKnowledge({
-          code: typeof args.code === 'string' ? args.code : undefined,
-          message: typeof args.message === 'string' ? args.message : undefined,
-        }),
-      };
 
     case 'write_localisation':
       return writeLocalisationWithHost(host, {
@@ -337,13 +327,6 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
         entries: Array.isArray(args.entries) ? args.entries as never : [],
       });
 
-    case 'get_completion_at':
-      return getCompletionAtWithHost(host, {
-        file: String(args.file ?? ''),
-        line: Number(args.line ?? 0),
-        column: Number(args.column ?? 0),
-        limit: typeof args.limit === 'number' ? args.limit : undefined,
-      });
 
     case 'document_symbols':
       return documentSymbolsWithHost(host, {
@@ -381,12 +364,30 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
         'Start the CWTools LSP process or connect this host to an existing language server.',
       );
 
-    case 'query_types':
-      return lspTool(
-        'cwtools.ai.queryTypes',
-        [args.typeName, args.filter ?? '', args.limit ?? 30, args.vanilla === true],
-        'Start the CWTools LSP process or connect this host to an existing language server.',
-      );
+    case 'query_game_definitions': {
+      const kind = typeof args.kind === 'string' ? args.kind : '';
+      const filter = typeof args.filter === 'string' ? args.filter : '';
+      const unavailable = 'Start the CWTools LSP process or connect this host to an existing language server.';
+      switch (kind) {
+        case 'type': {
+          const typeName = typeof args.typeName === 'string' ? args.typeName.trim() : '';
+          if (!typeName) return invalidArguments('query_game_definitions requires typeName when kind is type.');
+          return lspTool('cwtools.ai.queryTypes', [typeName, filter, args.limit ?? 30, args.vanilla === true], unavailable);
+        }
+        case 'scripted_effect':
+          return lspTool('cwtools.ai.queryScriptedEffects', [filter, args.limit ?? 50], unavailable);
+        case 'scripted_trigger':
+          return lspTool('cwtools.ai.queryScriptedTriggers', [filter, args.limit ?? 50], unavailable);
+        case 'enum':
+          return lspTool('cwtools.ai.queryEnums', [typeof args.enumName === 'string' ? args.enumName : '', args.limit ?? 500], unavailable);
+        case 'static_modifier':
+          return lspTool('cwtools.ai.queryStaticModifiers', [filter, args.limit ?? 300], unavailable);
+        case 'variable':
+          return lspTool('cwtools.ai.queryVariables', [filter], unavailable);
+        default:
+          return invalidArguments('query_game_definitions requires kind: type, scripted_effect, scripted_trigger, enum, static_modifier, or variable.');
+      }
+    }
 
     case 'query_rules':
       return queryRulesWithHost(host, {
@@ -445,65 +446,34 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
         'Start the CWTools LSP process or connect this host to an existing language server.',
       );
 
-    case 'find_sprite_candidates':
-      return findAssetCandidatesWithHost(host, args, 'sprite');
 
-    case 'find_sound_candidates':
-      return findAssetCandidatesWithHost(host, args, 'sound');
 
-    case 'query_scripted_effects':
-      return lspTool(
-        'cwtools.ai.queryScriptedEffects',
-        [args.filter ?? '', args.limit ?? 50],
-        'Start the CWTools LSP process or connect this host to an existing language server.',
-      );
 
-    case 'query_scripted_triggers':
-      return lspTool(
-        'cwtools.ai.queryScriptedTriggers',
-        [args.filter ?? '', args.limit ?? 50],
-        'Start the CWTools LSP process or connect this host to an existing language server.',
-      );
 
-    case 'query_enums':
-      return lspTool(
-        'cwtools.ai.queryEnums',
-        [args.enumName ?? '', args.limit ?? 500],
-        'Start the CWTools LSP process or connect this host to an existing language server.',
-      );
 
-    case 'query_static_modifiers':
-      return lspTool(
-        'cwtools.ai.queryStaticModifiers',
-        [args.filter ?? '', args.limit ?? 300],
-        'Start the CWTools LSP process or connect this host to an existing language server.',
-      );
 
-    case 'query_variables':
-      return lspTool(
-        'cwtools.ai.queryVariables',
-        [args.filter ?? ''],
-        'Start the CWTools LSP process or connect this host to an existing language server.',
-      );
 
+
+    case 'find_asset_candidates': {
+      if (args.kind !== 'sprite' && args.kind !== 'sound') {
+        return invalidArguments('find_asset_candidates requires kind: sprite or sound.');
+      }
+      return findAssetCandidatesWithHost(host, args, args.kind);
+    }
+
+    // Also used by the standalone workbench to build its event graph. It remains
+    // a public read tool because that host has no separate LSP façade.
     case 'get_semantic_catalog': {
-      const names=Array.isArray(args.names)?args.names.filter((name): name is string=>typeof name==='string').slice(0,4000):[]
-      const definitionNames=Array.isArray(args.definitionNames)?args.definitionNames.filter((name): name is string=>typeof name==='string').slice(0,4000):[]
-      const includeDirectoryPaths=typeof args.includeDirectoryPaths==='boolean'?args.includeDirectoryPaths:true
-      const commandArgs=names.length===0&&definitionNames.length===0&&includeDirectoryPaths?[]:[names,[],definitionNames,includeDirectoryPaths]
+      const names = Array.isArray(args.names) ? args.names.filter((name): name is string => typeof name === 'string').slice(0, 4000) : [];
+      const definitionNames = Array.isArray(args.definitionNames) ? args.definitionNames.filter((name): name is string => typeof name === 'string').slice(0, 4000) : [];
+      const includeDirectoryPaths = typeof args.includeDirectoryPaths === 'boolean' ? args.includeDirectoryPaths : true;
+      const commandArgs = names.length === 0 && definitionNames.length === 0 && includeDirectoryPaths ? [] : [names, [], definitionNames, includeDirectoryPaths];
       return lspTool(
         'cwtools.ai.getSemanticCatalog',
         commandArgs,
         'Start the CWTools LSP process or connect this host to an existing language server.',
       );
     }
-
-    case 'get_entity_info':
-      return lspTool(
-        'cwtools.ai.getEntityInfo',
-        [toFileUri(String(args.file ?? ''), host.workspaceRoot)],
-        'Start the CWTools LSP process or connect this host to an existing language server.',
-      );
 
     case 'get_pdx_block':
       return getPdxBlockWithHost(host, {
@@ -580,17 +550,17 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
 
     case 'get_ide_context': {
       if (!host.ide) return toolUnavailable(name, 'IDE context requires an active editor host.');
-      return { ok: true, status: 'ready', source: 'cwtools-ide-host', data: await host.ide.getContext(args, context) };
+      return ideResult('cwtools-ide-host', await host.ide.getContext(args, context));
     }
 
     case 'open_in_visual_editor': {
       if (!host.ide) return toolUnavailable(name, 'Visual editors require an active editor host.');
-      return { ok: true, status: 'ready', source: 'cwtools-ide-host', data: await host.ide.openVisualEditor(args, context) };
+      return ideResult('cwtools-ide-host', await host.ide.openVisualEditor(args, context));
     }
 
     case 'capture_gui_preview': {
       if (!host.ide?.captureGuiPreview) return toolUnavailable(name, 'GUI capture requires an active editor host with a GUI preview.');
-      return { ok: true, status: 'ready', source: 'cwtools-ide-host', data: await host.ide.captureGuiPreview(args, context) };
+      return ideResult('cwtools-ide-host', await host.ide.captureGuiPreview(args, context));
     }
 
     case 'typed_pdx_write':
