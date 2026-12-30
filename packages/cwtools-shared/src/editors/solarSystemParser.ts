@@ -982,7 +982,8 @@ function resolveAmbientObject(
     const isSystemScatter = !locationRef || locLower === 'solar_system' || locLower === 'system';
     const locHit = lookupTargetCoord(locationRef, targetMap, starCoord);
     const selfCoord = pending.contextBody ? bodyCoords.get(pending.contextBody) : undefined;
-    const faceHit = lookupTargetCoord(entityFaceObjectRef ?? baseAngleTowardsRef, targetMap, starCoord);
+    const faceHit = lookupTargetCoord(entityFaceObjectRef, targetMap, starCoord);
+    const baseAngleHit = lookupTargetCoord(baseAngleTowardsRef, targetMap, starCoord);
 
     const repeatCount = Math.max(1, Math.min(MAX_REPEAT_INSTANCES, pending.repeatCount));
     const offsetDist = entityOffset ? resolveValue(entityOffset, 0) : 0;
@@ -1004,11 +1005,11 @@ function resolveAmbientObject(
         const bx = base.x + baseOffset.x;
         const by = base.y + baseOffset.y;
         // 对齐 CCreateAmbientObjectEffect::ExecuteActual：
-        // Atan2(dy, dx) 后减 0x265ac (≈ π/2 = 90°)，再与 (-sin, cos) 组合即正指向目标方向
-        const faceAngleDeg = faceHit
-            ? (Math.atan2(faceHit.coord.y - by, faceHit.coord.x - bx) * 180) / Math.PI - 90
+        // base_angle_towards 决定偏移方向：Atan2(dy, dx) 后减 90°，再与 (-sin, cos) 组合。
+        const baseAngleDeg = baseAngleHit
+            ? (Math.atan2(baseAngleHit.coord.y - by, baseAngleHit.coord.x - bx) * 180) / Math.PI - 90
             : 0;
-        const finalAngleDeg = faceAngleDeg + offsetAngleDeg;
+        const finalAngleDeg = baseAngleDeg + offsetAngleDeg;
         const finalRad = (finalAngleDeg * Math.PI) / 180;
         // 源码公式：direction = (-sin(angle), cos(angle))
         const ox = -Math.sin(finalRad) * offsetDist;
@@ -1038,6 +1039,18 @@ function resolveAmbientObject(
                 z: offsetHeight,
                 angleDeg: (ang * 180) / Math.PI,
             });
+        }
+    }
+
+    // entity_face_object 只决定朝向，并从环境物体最终位置指向目标；
+    // 它不参与 entity_offset 的旋转，后者由 base_angle_towards 控制。
+    if (faceHit) {
+        for (const instance of instances) {
+            const dx = faceHit.coord.x - instance.x;
+            const dy = faceHit.coord.y - instance.y;
+            if (dx * dx + dy * dy > 1e-8) {
+                instance.angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI - 90;
+            }
         }
     }
 
