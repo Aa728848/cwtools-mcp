@@ -30,6 +30,8 @@ export const MCP_READONLY_TOOL_NAMES = [
   'go_to_definition',
   'find_references',
   'find_asset_candidates',
+  'query_model_asset',
+  'query_particle_asset',
   'query_shader_symbol',
   'query_shader_compile_unit',
   'query_shader_platform_variants',

@@ -27,7 +27,9 @@ describe('MCP resources contract', () => {
       'cwtools://skills/stellaris-expression-patterns',
       'cwtools://skills/stellaris-inline-script-templating',
       'cwtools://skills/stellaris-interface-editing',
+      'cwtools://skills/stellaris-model-asset-editing',
       'cwtools://skills/stellaris-parameter-patterns',
+      'cwtools://skills/stellaris-particle-editing',
       'cwtools://skills/stellaris-shader',
     ]);
   });
@@ -41,7 +43,9 @@ describe('MCP resources contract', () => {
       'cwtools://skills/stellaris-expression-patterns',
       'cwtools://skills/stellaris-inline-script-templating',
       'cwtools://skills/stellaris-interface-editing',
+      'cwtools://skills/stellaris-model-asset-editing',
       'cwtools://skills/stellaris-parameter-patterns',
+      'cwtools://skills/stellaris-particle-editing',
       'cwtools://skills/stellaris-shader',
     ]);
 
@@ -53,7 +57,9 @@ describe('MCP resources contract', () => {
       'cwtools://skills/stellaris-expression-patterns',
       'cwtools://skills/stellaris-inline-script-templating',
       'cwtools://skills/stellaris-interface-editing',
+      'cwtools://skills/stellaris-model-asset-editing',
       'cwtools://skills/stellaris-parameter-patterns',
+      'cwtools://skills/stellaris-particle-editing',
       'cwtools://skills/stellaris-shader',
     ]);
   });
@@ -111,7 +117,9 @@ describe('MCP resources contract', () => {
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-inline-script-templating:');
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-interface-editing:');
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-parameter-patterns:');
+    expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-model-asset-editing:');
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-shader:');
+    expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-particle-editing:');
   });
 
   it('includes project overrides and custom skills in workspace instructions', () => {

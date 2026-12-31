@@ -513,6 +513,23 @@ function parseAnimationBlock(ctx: ParseCtx, keyToken: Token): AnimationCurve {
                     animation.points.push({ x: values[i] ?? 0, y: values[i + 1] ?? 0 });
                 }
                 animation.spans!.curve = span;
+                if (values.length === 0 || values.length % 2 !== 0) {
+                    ctx.diagnostics.push({
+                        severity: 'warning',
+                        line: key.line,
+                        message: 'Animation curve must contain complete timestamp/value pairs.',
+                    });
+                }
+                for (let i = 2; i < values.length; i += 2) {
+                    if (!(values[i]! > values[i - 2]!)) {
+                        ctx.diagnostics.push({
+                            severity: 'warning',
+                            line: key.line,
+                            message: 'Animation curve timestamps must be strictly increasing.',
+                        });
+                        break;
+                    }
+                }
                 break;
             }
             default:

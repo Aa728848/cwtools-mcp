@@ -17,6 +17,8 @@ import { toFileUri } from './pdxWrites';
 import { guiDraftWithHost } from './guiDraft';
 import { shipDesignDraftWithHost, staticGalaxyDraftWithHost } from './shipGalaxyDraft';
 import { executeTargetingWeightQuery } from './targetingWeights';
+import { queryParticleAssetText } from '../editors/particleQuery';
+import { queryAnimationBinary, queryMeshBinary, queryModelAssetText } from '../editors/modelQuery';
 import { indexResultState, toolUnavailable, type SharedToolResult } from './schema';
 import {
   documentSymbolsWithHost,
@@ -476,6 +478,101 @@ export const defaultSharedToolDispatcher: SharedToolDispatcher = async (host, na
         file: String(args.file ?? ''),
         symbol: String(args.symbol ?? ''),
       });
+
+    case 'query_particle_asset': {
+      throwIfAborted(context?.signal);
+      const file = typeof args.file === 'string' ? args.file.trim() : '';
+      if (!file) return invalidArguments('file is required.');
+      if (args.name !== undefined && typeof args.name !== 'string') return invalidArguments('name must be a string when provided.');
+      if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isFinite(args.limit) || args.limit < 1)) {
+        return invalidArguments('limit must be a finite number >= 1.');
+      }
+      try {
+        const source = await host.filesystem.readTextFile(file);
+        if (!source.exists) {
+          return {
+            ok: false,
+            status: 'error',
+            source: 'cwtools-shared',
+            error: { code: 'file_not_found', message: `Particle file does not exist or is outside the workspace: ${file}` },
+          };
+        }
+        if (source.content.length > 4 * 1024 * 1024) {
+          return {
+            ok: false,
+            status: 'error',
+            source: 'cwtools-shared',
+            error: { code: 'file_too_large', message: `Particle file exceeds the 4 MiB parser bound: ${file}` },
+          };
+        }
+        const data = queryParticleAssetText(source.content, file, {
+          name: typeof args.name === 'string' ? args.name : undefined,
+          limit: typeof args.limit === 'number' ? args.limit : undefined,
+        });
+        return { ok: true, status: 'ready', source: 'cwtools-shared', data };
+      } catch (error) {
+        return {
+          ok: false,
+          status: 'error',
+          source: 'cwtools-shared',
+          error: { code: 'file_unreadable', message: `Could not read Particle file ${file}: ${error instanceof Error ? error.message : String(error)}` },
+        };
+      }
+    }
+
+    case 'query_model_asset': {
+      throwIfAborted(context?.signal);
+      const file = typeof args.file === 'string' ? args.file.trim() : '';
+      if (!file) return invalidArguments('file is required.');
+      if (args.name !== undefined && typeof args.name !== 'string') return invalidArguments('name must be a string when provided.');
+      if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isFinite(args.limit) || args.limit < 1)) {
+        return invalidArguments('limit must be a finite number >= 1.');
+      }
+      const options = {
+        name: typeof args.name === 'string' ? args.name : undefined,
+        limit: typeof args.limit === 'number' ? args.limit : undefined,
+      };
+      const lower = file.toLowerCase();
+      try {
+        if (lower.endsWith('.mesh') || lower.endsWith('.anim')) {
+          if (!host.filesystem.readBinaryFile) {
+            return toolUnavailable(name, 'This host does not expose readBinaryFile.', [
+              'Use the Standalone Node MCP host to inspect binary .mesh/.anim assets; textual model queries still work through readTextFile.',
+            ]);
+          }
+          const buffer = await host.filesystem.readBinaryFile(file);
+          if (buffer.byteLength > 128 * 1024 * 1024) {
+            return {
+              ok: false, status: 'error', source: 'cwtools-shared',
+              error: { code: 'file_too_large', message: `Binary model asset exceeds the 128 MiB parser bound: ${file}` },
+            };
+          }
+          const copy = new Uint8Array(buffer.byteLength);
+          copy.set(buffer);
+          const data = lower.endsWith('.mesh')
+            ? queryMeshBinary(copy.buffer, file, options)
+            : queryAnimationBinary(copy.buffer, file, options);
+          return { ok: true, status: 'ready', source: 'cwtools-shared', data };
+        }
+        if (!lower.endsWith('.asset') && !lower.endsWith('.gfx') && !lower.endsWith('.animsm')) {
+          return invalidArguments('file must end with .asset, .gfx, .animsm, .mesh or .anim.');
+        }
+        const source = await host.filesystem.readTextFile(file);
+        if (!source.exists) {
+          return { ok: false, status: 'error', source: 'cwtools-shared', error: { code: 'file_not_found', message: `Model asset does not exist or is outside the workspace: ${file}` } };
+        }
+        if (source.content.length > 4 * 1024 * 1024) {
+          return { ok: false, status: 'error', source: 'cwtools-shared', error: { code: 'file_too_large', message: `Model text exceeds the 4 MiB parser bound: ${file}` } };
+        }
+        const data = queryModelAssetText(source.content, file, options);
+        return { ok: true, status: 'ready', source: 'cwtools-shared', data };
+      } catch (error) {
+        return {
+          ok: false, status: 'error', source: 'cwtools-shared',
+          error: { code: 'file_unreadable', message: `Could not read model asset ${file}: ${error instanceof Error ? error.message : String(error)}` },
+        };
+      }
+    }
 
     // Shader knowledge tools: each LSP command takes a single JSON record
     // argument and returns { ok, ... } / { ok: false, status: 'error', ... }.

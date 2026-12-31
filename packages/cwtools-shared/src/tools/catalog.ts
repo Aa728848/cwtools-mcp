@@ -894,6 +894,36 @@ export const GENERATED_MCP_TOOLS = [
     READ_PARALLEL,
   ),
   defineTool(
+    "query_model_asset",
+    "Read-only. Parse a Stellaris model input without an LSP: model `.asset` entities/attachments/states/animation mappings, model `.gfx` pdxmesh definitions, `.animsm` editor animation-state-machine text, or binary `.mesh`/`.anim` summaries (bounds, submeshes, materials, locators, bones, animation channels). Supports exact name filtering and bounded output. Binary files need a host with readBinaryFile; this tool does not render or simulate.",
+    {
+      type: "object",
+      properties: {
+        file: { type: "string", description: "Workspace-relative or contained path to .asset, .gfx, .animsm, .mesh or .anim." },
+        name: { type: "string", description: "Optional exact, case-insensitive entity, mesh, submesh, locator, bone, behavior-state, timeline or transition name." },
+        limit: { type: "number", description: "Max records to return (1-50, default 25)." }
+      },
+      required: ["file"],
+      additionalProperties: false
+    },
+    READ_PARALLEL,
+  ),
+  defineTool(
+    "query_particle_asset",
+    "Read-only. Parse one Particle text file and return bounded source-located data: `.asset` particle definitions (subsystems, childsystems, animation curves, forces, textures, unknown fields) and `.gfx` pdxparticle aliases with name/type/scale. Includes malformed-pair and non-increasing animation-timestamp diagnostics. This is structural text analysis, not CWT validation or a GPU/particle simulation; use get_diagnostics/open_in_visual_editor for those layers.",
+    {
+      type: "object",
+      properties: {
+        file: { type: "string", description: "Workspace-relative or contained absolute path to a .asset, .particle or .gfx file." },
+        name: { type: "string", description: "Optional exact, case-insensitive particle effect or pdxparticle alias name." },
+        limit: { type: "number", description: "Max effects and max aliases to return (1-50, default 25)." }
+      },
+      required: ["file"],
+      additionalProperties: false
+    },
+    READ_PARALLEL,
+  ),
+  defineTool(
     "query_shader_symbol",
     "Read-only. Query every declared Paradox shader symbol from the CWTools shader model across mod, dependencies, and vanilla: Effects, MainCode stages, vertex structs, constant buffers, samplers, resources, render states, and preprocessed HLSL types/functions/variables/macros. Effect entries carry a reachability classification: automatic ABI inventory never proves engine use, and engine_or_unreferenced means reachability is UNKNOWN, not dead code - never treat it as safe to delete. Page with cursor when nextCursor is non-null.",
     {
