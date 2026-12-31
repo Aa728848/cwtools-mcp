@@ -28,6 +28,7 @@ describe('MCP resources contract', () => {
       'cwtools://skills/stellaris-inline-script-templating',
       'cwtools://skills/stellaris-interface-editing',
       'cwtools://skills/stellaris-parameter-patterns',
+      'cwtools://skills/stellaris-shader',
     ]);
   });
 
@@ -41,6 +42,7 @@ describe('MCP resources contract', () => {
       'cwtools://skills/stellaris-inline-script-templating',
       'cwtools://skills/stellaris-interface-editing',
       'cwtools://skills/stellaris-parameter-patterns',
+      'cwtools://skills/stellaris-shader',
     ]);
 
     const cwt = createHost();
@@ -52,6 +54,7 @@ describe('MCP resources contract', () => {
       'cwtools://skills/stellaris-inline-script-templating',
       'cwtools://skills/stellaris-interface-editing',
       'cwtools://skills/stellaris-parameter-patterns',
+      'cwtools://skills/stellaris-shader',
     ]);
   });
 
@@ -108,6 +111,7 @@ describe('MCP resources contract', () => {
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-inline-script-templating:');
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-interface-editing:');
     expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-parameter-patterns:');
+    expect(SKILL_RESOURCE_INSTRUCTIONS).to.include('- cwtools://skills/stellaris-shader:');
   });
 
   it('includes project overrides and custom skills in workspace instructions', () => {

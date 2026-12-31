@@ -895,15 +895,15 @@ export const GENERATED_MCP_TOOLS = [
   ),
   defineTool(
     "query_shader_symbol",
-    "Read-only. Query declared Paradox shader symbols (Effects, MainCode stages, constant buffers, render states) from the CWTools shader model across mod, dependencies, and vanilla. Effect entries carry a reachability classification: engine_or_unreferenced means reachability is UNKNOWN, not dead code - never treat it as safe to delete. Page with cursor when nextCursor is non-null.",
+    "Read-only. Query every declared Paradox shader symbol from the CWTools shader model across mod, dependencies, and vanilla: Effects, MainCode stages, vertex structs, constant buffers, samplers, resources, render states, and preprocessed HLSL types/functions/variables/macros. Effect entries carry a reachability classification: automatic ABI inventory never proves engine use, and engine_or_unreferenced means reachability is UNKNOWN, not dead code - never treat it as safe to delete. Page with cursor when nextCursor is non-null.",
     {
       type: "object",
       properties: {
         filter: { type: "string", description: "Optional case-insensitive substring filter on the symbol name." },
         kind: {
           type: "string",
-          enum: ["all", "effect", "maincode", "constantbuffer", "state"],
-          description: "Symbol kind filter. Default all."
+          enum: ["all", "effect", "maincode", "constantbuffer", "state", "struct", "sampler", "resource", "hlsl_type", "hlsl_function", "hlsl_variable", "macro"],
+          description: "Symbol kind filter. state covers blend, depth_stencil, and rasterizer declarations. Default all."
         },
         limit: { type: "number", description: "Max results to return (1-500, default 100)." },
         cursor: { type: "number", description: "Numeric offset returned as nextCursor by a previous call. Default 0." }

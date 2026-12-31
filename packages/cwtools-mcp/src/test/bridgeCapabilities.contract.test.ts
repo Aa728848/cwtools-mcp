@@ -16,6 +16,7 @@ describe('MCP bridge capability fallback contract', () => {
       'cwtools://skills/stellaris-inline-script-templating',
       'cwtools://skills/stellaris-interface-editing',
       'cwtools://skills/stellaris-parameter-patterns',
+      'cwtools://skills/stellaris-shader',
     ]);
   });
 
@@ -37,6 +38,7 @@ describe('MCP bridge capability fallback contract', () => {
       'cwtools://skills/stellaris-inline-script-templating',
       'cwtools://skills/stellaris-interface-editing',
       'cwtools://skills/stellaris-parameter-patterns',
+      'cwtools://skills/stellaris-shader',
     ]);
   });
 
