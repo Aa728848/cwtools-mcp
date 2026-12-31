@@ -199,6 +199,112 @@ guiTypes = {
         expect(flattenGuiElements(elements).length).to.be.greaterThan(1);
         expect(ref.type).to.equal('containerWindowType');
     });
+
+    it('matches CResolutionCondition::ReadMember sequential overwrite order and last-write-wins', () => {
+        const index = buildSpriteIndex([{
+            path: 's.gfx',
+            content: `
+spriteTypes = {
+    spriteType = { name = "GFX_small" texturefile = "gfx/small.dds" }
+    spriteType = { name = "GFX_large" texturefile = "gfx/large.dds" }
+}`,
+        }]);
+        const els = parseGuiFile(`
+guiTypes = {
+    containerWindowType = {
+        name = "win"
+        size = { width = 490 height = 620 }
+        buttonType = {
+            name = "msg_bg"
+            size = { x = 462 y = 140 }
+            position = { x = 13 y = 220 }
+            if_scaled_resolution = {
+                min_height = 1440
+                position = { x = 17 y = 255 }
+                size = { width = 575 height = 203 }
+                spriteType = "GFX_large"
+            }
+            spriteType = "GFX_small"
+        }
+        instantTextBoxType = {
+            name = "action_title"
+            font = "f1"
+            if_scaled_resolution = {
+                min_height = 1440
+                font = "f2"
+                position = { x = 45 y = 5 }
+                maxWidth = 515
+            }
+            position = { x = 31 y = 5 }
+            maxWidth = 416
+        }
+    }
+}`, index);
+        const win = els[0]!;
+        const msgBg = win.children.find(c => c.name === 'msg_bg')!;
+        expect(msgBg.spriteKey).to.equal('GFX_small');
+        expect(msgBg.resolutionRules).to.have.length(1);
+        // 后续普通 spriteType 反盖了 if_scaled_resolution 中的 spriteType，但 position/size 仍保留
+        expect(msgBg.resolutionRules![0]!.overrides.spriteKey).to.equal(undefined);
+        expect(msgBg.resolutionRules![0]!.overrides.position).to.deep.equal({ x: 17, y: 255 });
+        expect(msgBg.resolutionRules![0]!.overrides.size?.width).to.equal(575);
+        expect(msgBg.resolutionRules![0]!.shadowedKeys).to.deep.equal(['sprite']);
+
+        const title = win.children.find(c => c.name === 'action_title')!;
+        expect(title.font).to.equal('f1');
+        expect(title.position).to.deep.equal({ x: 31, y: 5 });
+        expect(title.maxWidth).to.equal(416);
+        expect(title.resolutionRules![0]!.overrides.font).to.equal('f2');
+        expect(title.resolutionRules![0]!.overrides.position).to.equal(undefined);
+        expect(title.resolutionRules![0]!.overrides.maxWidth).to.equal(undefined);
+        expect(title.resolutionRules![0]!.shadowedKeys).to.include.members(['position', 'maxwidth']);
+    });
+
+    it('keeps masking_texture separate from texturefile and resolves portraitType default sizes', () => {
+        const sprites = parseGuiGfxFile(`
+spriteTypes = {
+    spriteType = {
+        name = "GFX_event_frame"
+        texturefile = "gfx/frame.dds"
+        masking_texture = "gfx/event_mask.dds"
+    }
+    portraitType = {
+        name = "GFX_portrait_gamesetup_mask"
+        masking_texture = "gfx/diplomacy_portrait_mask.dds"
+        type = room
+        character = yes
+    }
+    portraitType = {
+        name = "GFX_portrait_room"
+        type = room
+        character = yes
+    }
+}`);
+        const byName = new Map(sprites.map(s => [s.name, s]));
+        expect(byName.get('GFX_event_frame')?.texturefile).to.equal('gfx/frame.dds');
+        expect(byName.get('GFX_event_frame')?.masking_texture).to.equal('gfx/event_mask.dds');
+        expect(byName.get('GFX_portrait_gamesetup_mask')?.texturefile).to.equal('');
+        expect(byName.get('GFX_portrait_gamesetup_mask')?.masking_texture).to.equal('gfx/diplomacy_portrait_mask.dds');
+        expect(byName.get('GFX_portrait_gamesetup_mask')?.portrait_type).to.equal('room');
+        expect(byName.get('GFX_portrait_room')?.texturefile).to.equal('');
+        expect(byName.get('GFX_portrait_room')?.masking_texture).to.equal(undefined);
+
+        const els = parseGuiFile(`
+guiTypes = {
+    iconType = { name = "p_masked" spriteType = "GFX_portrait_gamesetup_mask" }
+    iconType = { name = "p_plain" spriteType = "GFX_portrait_room" }
+    iconType = { name = "frame" spriteType = "GFX_event_frame" }
+}`, byName);
+        expect(els[0]!.spriteTexture).to.equal(undefined);
+        expect(els[0]!.maskingTexture).to.equal('gfx/diplomacy_portrait_mask.dds');
+        expect(els[0]!.textureWidth).to.equal(952);
+        expect(els[0]!.textureHeight).to.equal(340);
+        expect(els[1]!.maskingTexture).to.equal(undefined);
+        expect(els[1]!.textureWidth).to.equal(952);
+        expect(els[1]!.textureHeight).to.equal(340);
+        expect(els[2]!.spriteTexture).to.equal('gfx/frame.dds');
+        expect(els[2]!.maskingTexture).to.equal('gfx/event_mask.dds');
+    });
 });
 
 describe('editors/particleAssetParser', () => {

@@ -33,6 +33,10 @@ function debugLog(source: string, message: string, error?: unknown): void {
 export interface SpriteInfo {
     name: string;
     texturefile: string;
+    /** 独立的 `masking_texture` 路径（与主贴图分离，支持 spriteType 与 portraitType 的 alpha 遮罩） */
+    masking_texture?: string;
+    /** `portraitType` 的 `type` 字段（room / empty_room / character_without_room / planet / character） */
+    portrait_type?: string;
     noOfFrames?: number;
     spriteDefType?: string;
     borderSize?: { x: number; y: number };
@@ -43,6 +47,22 @@ export interface SpriteInfo {
     texturefile2?: string;
     pieSize?: number;
     horizontal?: boolean;
+}
+
+/** 对齐原版 `gfx/portraits/portraits/00_portraits_main.txt` 的 `portraitType` 渲染目标默认尺寸 */
+export function getPortraitDefaultSize(portraitKind?: string): { width: number; height: number } | undefined {
+    const kind = (portraitKind ?? '').trim().toLowerCase();
+    if (!kind) return undefined;
+    if (kind === 'room' || kind === 'empty_room' || kind === 'character_without_room') {
+        return { width: 952, height: 340 };
+    }
+    if (kind === 'planet' || kind === 'planet_character') {
+        return { width: 784, height: 392 };
+    }
+    if (kind === 'character') {
+        return { width: 380, height: 304 };
+    }
+    return undefined;
 }
 
 
@@ -251,20 +271,53 @@ function normalizeTypeKey(key: string): string {
     return TYPE_MAP[lower] ?? key;
 }
 
+/** 按引擎 CReader 顺序语义采用后写覆盖先写（last-write-wins）查找最后一个数值属性 */
 function numProp(nodes: PdxNode[], key: string): number | undefined {
-    const exact = nodes.find(n => n.key === key && typeof n.value === 'number');
-    if (exact) return exact.value as number;
     const lower = key.toLowerCase();
-    const ci = nodes.find(n => n.key.toLowerCase() === lower && typeof n.value === 'number');
-    return ci?.value as number | undefined;
+    for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i]!;
+        if (n.key.toLowerCase() === lower && typeof n.value === 'number') {
+            return n.value;
+        }
+    }
+    return undefined;
 }
 
+/** 按引擎 CReader 顺序语义采用后写覆盖先写（last-write-wins）查找最后一个标量属性 */
 function strProp(nodes: PdxNode[], key: string): string | undefined {
-    const exact = nodes.find(n => n.key === key && n.value !== undefined);
-    if (exact) return String(exact.value);
     const lower = key.toLowerCase();
-    const ci = nodes.find(n => n.key.toLowerCase() === lower && n.value !== undefined);
-    return ci !== undefined ? String(ci.value) : undefined;
+    for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i]!;
+        if (n.key.toLowerCase() === lower && n.value !== undefined) {
+            return String(n.value);
+        }
+    }
+    return undefined;
+}
+
+/** 按引擎顺序返回最后一个指定块节点（后写覆盖先写） */
+function findLastBlock(nodes: PdxNode[], lowerKey: string): PdxNode | undefined {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i]!;
+        if (n.key.toLowerCase() === lowerKey && n.children) return n;
+    }
+    return undefined;
+}
+
+/** 按引擎顺序解析最后一个精灵引用属性（quadTextureSprite 与 spriteType 写入同一精灵槽位，后者覆写前者） */
+function getLastSpriteRef(nodes: PdxNode[]): { spriteKey: string; spriteAttr: 'spriteType' | 'quadTextureSprite' } | undefined {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i]!;
+        if (n.value === undefined || n.children) continue;
+        const lower = n.key.toLowerCase();
+        if (lower === 'quadtexturesprite') {
+            return { spriteKey: String(n.value), spriteAttr: 'quadTextureSprite' };
+        }
+        if (lower === 'spritetype') {
+            return { spriteKey: String(n.value), spriteAttr: 'spriteType' };
+        }
+    }
+    return undefined;
 }
 
 function parseNumOrPercent(nodes: PdxNode[], key: string): { value: number; isPercent: boolean } | undefined {
@@ -279,7 +332,7 @@ function parseNumOrPercent(nodes: PdxNode[], key: string): { value: number; isPe
 }
 
 function getPos(nodes: PdxNode[]): { x: number; y: number; percentX?: boolean; percentY?: boolean } {
-    const p = nodes.find(n => n.key.toLowerCase() === 'position' && n.children);
+    const p = findLastBlock(nodes, 'position');
     if (!p?.children) return { x: 0, y: 0 };
     const px = parseNumOrPercent(p.children, 'x');
     const py = parseNumOrPercent(p.children, 'y');
@@ -292,7 +345,7 @@ function getPos(nodes: PdxNode[]): { x: number; y: number; percentX?: boolean; p
 }
 
 function getSize(nodes: PdxNode[]): { width: number; height: number; explicit: boolean; usesWidthHeight: boolean; percentW: boolean; percentH: boolean } {
-    const s = nodes.find(n => n.key.toLowerCase() === 'size' && n.children);
+    const s = findLastBlock(nodes, 'size');
     if (!s?.children) return { width: 0, height: 0, explicit: false, usesWidthHeight: false, percentW: false, percentH: false };
     const wProp = parseNumOrPercent(s.children, 'width');
     const hProp = parseNumOrPercent(s.children, 'height');
@@ -321,7 +374,7 @@ function getMargin(nodes: PdxNode[]): {
     margin?: { top: number; bottom: number; left: number; right: number };
     marginPercent?: { top?: boolean; bottom?: boolean; left?: boolean; right?: boolean };
 } {
-    const m = nodes.find(n => n.key.toLowerCase() === 'margin' && n.children);
+    const m = findLastBlock(nodes, 'margin');
     if (!m?.children) return {};
     const top = parseNumOrPercent(m.children, 'top');
     const bottom = parseNumOrPercent(m.children, 'bottom');
@@ -344,7 +397,7 @@ function getMargin(nodes: PdxNode[]): {
 }
 
 function getTextBorderSize(nodes: PdxNode[]): { x: number; y: number } | undefined {
-    const b = nodes.find(n => n.key.toLowerCase() === 'bordersize' && n.children);
+    const b = findLastBlock(nodes, 'bordersize');
     if (!b?.children) return undefined;
     const bx = numProp(b.children, 'x') ?? 0;
     const by = numProp(b.children, 'y') ?? 0;
@@ -353,22 +406,65 @@ function getTextBorderSize(nodes: PdxNode[]): { x: number; y: number } | undefin
 }
 
 function getSlotSize(nodes: PdxNode[]): { width: number; height: number } | undefined {
-    const s = nodes.find(n => n.key.toLowerCase() === 'slotsize' && n.children);
+    const s = findLastBlock(nodes, 'slotsize');
     if (!s?.children) return undefined;
     const w = numProp(s.children, 'width') ?? numProp(s.children, 'x') ?? 0;
     const h = numProp(s.children, 'height') ?? numProp(s.children, 'y') ?? 0;
     return { width: w, height: h };
 }
 
-/** 解析控件内 `if_resolution` / `if_scaled_resolution` 条件块（对齐 CResolutionCondition::ReadMember） */
+/** 将普通属性名归一为引擎槽位键，用于判定 `if_*` 后方的普通属性是否覆写了条件块赋值 */
+function canonicalOverrideSlot(node: PdxNode): string | undefined {
+    const lower = node.key.toLowerCase();
+    if (lower === 'if_resolution' || lower === 'if_scaled_resolution') return undefined;
+    if (lower === 'spritetype' || lower === 'quadtexturesprite') return node.children ? undefined : 'sprite';
+    if (node.children) {
+        if (lower === 'position' || lower === 'size' || lower === 'margin' || lower === 'bordersize' || lower === 'slotsize') {
+            return lower;
+        }
+        return undefined;
+    }
+    if (node.value === undefined) return undefined;
+    const SCALAR_SLOTS = new Set([
+        'orientation', 'origo', 'scale', 'rotation', 'alpha', 'spacing',
+        'maxwidth', 'maxheight', 'frame', 'format', 'font', 'text',
+        'centerposition', 'clipping', 'alwaystransparent',
+    ]);
+    return SCALAR_SLOTS.has(lower) ? lower : undefined;
+}
+
+/**
+ * 解析控件内 `if_resolution` / `if_scaled_resolution` 条件块
+ * （严格对齐 4.6 源码 `CResolutionCondition::ReadMember` 逐行顺序覆写语义：
+ * 若某条件块后方存在同名普通属性，则条件块内该字段在引擎中必然被后续普通属性覆写失效，
+ * 此处将其从 `overrides` 剔除并记录于 `shadowedKeys`）。
+ */
 function extractResolutionRules(nodes: PdxNode[], spriteIndex: Map<string, SpriteInfo>): GuiResolutionRule[] | undefined {
     const rules: GuiResolutionRule[] = [];
-    for (const node of nodes) {
+    for (let idx = 0; idx < nodes.length; idx++) {
+        const node = nodes[idx]!;
         const keyLower = node.key.toLowerCase();
         if ((keyLower !== 'if_resolution' && keyLower !== 'if_scaled_resolution') || !node.children) continue;
+
+        // 收集该条件块之后出现的所有无条件普通属性槽位
+        const laterPlainSlots = new Set<string>();
+        for (let j = idx + 1; j < nodes.length; j++) {
+            const slot = canonicalOverrideSlot(nodes[j]!);
+            if (slot) laterPlainSlots.add(slot);
+        }
+
         const kind: 'resolution' | 'scaled' = keyLower === 'if_scaled_resolution' ? 'scaled' : 'resolution';
         const rule: GuiResolutionRule = { kind, overrides: {} };
         const ov: GuiResolutionRuleOverrides = rule.overrides;
+        const shadowed: string[] = [];
+        const recordOrKeep = (slot: string, apply: () => void): void => {
+            if (laterPlainSlots.has(slot)) {
+                shadowed.push(slot);
+            } else {
+                apply();
+            }
+        };
+
         const bodyNodes: PdxNode[] = [];
         for (const child of node.children) {
             const ck = child.key.toLowerCase();
@@ -378,76 +474,93 @@ function extractResolutionRules(nodes: PdxNode[], spriteIndex: Map<string, Sprit
             else if (ck === 'max_height' && typeof child.value === 'number') rule.maxHeight = child.value;
             else bodyNodes.push(child);
         }
-        if (bodyNodes.some(n => n.key.toLowerCase() === 'position' && n.children)) {
-            ov.position = getPos(bodyNodes);
+
+        if (findLastBlock(bodyNodes, 'position')) {
+            recordOrKeep('position', () => { ov.position = getPos(bodyNodes); });
         }
-        if (bodyNodes.some(n => n.key.toLowerCase() === 'size' && n.children)) {
-            const sz = getSize(bodyNodes);
-            ov.size = {
-                width: sz.width,
-                height: sz.height,
-                explicit: sz.explicit,
-                usesWidthHeight: sz.usesWidthHeight,
-                percentW: sz.percentW || undefined,
-                percentH: sz.percentH || undefined,
-            };
+        if (findLastBlock(bodyNodes, 'size')) {
+            recordOrKeep('size', () => {
+                const sz = getSize(bodyNodes);
+                ov.size = {
+                    width: sz.width,
+                    height: sz.height,
+                    explicit: sz.explicit,
+                    usesWidthHeight: sz.usesWidthHeight,
+                    percentW: sz.percentW || undefined,
+                    percentH: sz.percentH || undefined,
+                };
+            });
         }
-        if (bodyNodes.some(n => n.key.toLowerCase() === 'margin' && n.children)) {
-            const mg = getMargin(bodyNodes);
-            if (mg.margin) ov.margin = mg.margin;
-            if (mg.marginPercent) ov.marginPercent = mg.marginPercent;
+        if (findLastBlock(bodyNodes, 'margin')) {
+            recordOrKeep('margin', () => {
+                const mg = getMargin(bodyNodes);
+                if (mg.margin) ov.margin = mg.margin;
+                if (mg.marginPercent) ov.marginPercent = mg.marginPercent;
+            });
         }
         const tbs = getTextBorderSize(bodyNodes);
-        if (tbs) ov.textBorderSize = tbs;
+        if (tbs) recordOrKeep('bordersize', () => { ov.textBorderSize = tbs; });
         const ss = getSlotSize(bodyNodes);
-        if (ss) ov.slotSize = ss;
+        if (ss) recordOrKeep('slotsize', () => { ov.slotSize = ss; });
 
         const orient = strProp(bodyNodes, 'orientation');
-        if (orient !== undefined) ov.orientation = orient;
+        if (orient !== undefined) recordOrKeep('orientation', () => { ov.orientation = orient; });
         const origo = strProp(bodyNodes, 'origo');
-        if (origo !== undefined) ov.origo = origo;
+        if (origo !== undefined) recordOrKeep('origo', () => { ov.origo = origo; });
         const scale = numProp(bodyNodes, 'scale');
-        if (scale !== undefined) ov.scale = scale;
+        if (scale !== undefined) recordOrKeep('scale', () => { ov.scale = scale; });
         const rotation = numProp(bodyNodes, 'rotation');
-        if (rotation !== undefined) ov.rotation = rotation;
+        if (rotation !== undefined) recordOrKeep('rotation', () => { ov.rotation = rotation; });
         const alpha = numProp(bodyNodes, 'alpha');
-        if (alpha !== undefined) ov.alpha = alpha;
+        if (alpha !== undefined) recordOrKeep('alpha', () => { ov.alpha = alpha; });
         const spacing = numProp(bodyNodes, 'spacing');
-        if (spacing !== undefined) ov.spacing = spacing;
+        if (spacing !== undefined) recordOrKeep('spacing', () => { ov.spacing = spacing; });
         const maxWidth = numProp(bodyNodes, 'maxWidth');
-        if (maxWidth !== undefined) ov.maxWidth = maxWidth;
+        if (maxWidth !== undefined) recordOrKeep('maxwidth', () => { ov.maxWidth = maxWidth; });
         const maxHeight = numProp(bodyNodes, 'maxHeight');
-        if (maxHeight !== undefined) ov.maxHeight = maxHeight;
+        if (maxHeight !== undefined) recordOrKeep('maxheight', () => { ov.maxHeight = maxHeight; });
         const frame = numProp(bodyNodes, 'frame');
-        if (frame !== undefined) ov.frame = frame;
+        if (frame !== undefined) recordOrKeep('frame', () => { ov.frame = frame; });
         const fmt = strProp(bodyNodes, 'format');
-        if (fmt !== undefined) ov.format = fmt;
+        if (fmt !== undefined) recordOrKeep('format', () => { ov.format = fmt; });
         const font = strProp(bodyNodes, 'font');
-        if (font !== undefined) ov.font = font;
+        if (font !== undefined) recordOrKeep('font', () => { ov.font = font; });
         const text = strProp(bodyNodes, 'text');
-        if (text !== undefined) ov.text = text;
+        if (text !== undefined) recordOrKeep('text', () => { ov.text = text; });
         const cp = strProp(bodyNodes, 'centerPosition');
-        if (cp !== undefined) ov.centerPosition = cp === 'yes';
+        if (cp !== undefined) recordOrKeep('centerposition', () => { ov.centerPosition = cp === 'yes'; });
         const clip = strProp(bodyNodes, 'clipping');
-        if (clip !== undefined) ov.clipping = clip === 'yes';
+        if (clip !== undefined) recordOrKeep('clipping', () => { ov.clipping = clip === 'yes'; });
         const at = strProp(bodyNodes, 'alwaysTransparent');
-        if (at !== undefined) ov.alwaysTransparent = at === 'yes';
+        if (at !== undefined) recordOrKeep('alwaystransparent', () => { ov.alwaysTransparent = at === 'yes'; });
 
-        const quadSprite = strProp(bodyNodes, 'quadTextureSprite');
-        const spriteTypeAttr = strProp(bodyNodes, 'spriteType');
-        const spriteKey = quadSprite ?? spriteTypeAttr;
-        if (spriteKey !== undefined) {
-            const info = spriteIndex.get(spriteKey);
-            ov.spriteKey = spriteKey;
-            ov.spriteAttr = quadSprite ? 'quadTextureSprite' : 'spriteType';
-            if (info) {
-                ov.spriteTexture = info.texturefile;
-                ov.spriteDefType = info.spriteDefType;
-                ov.noOfFrames = info.noOfFrames;
-                ov.borderSize = info.borderSize;
-                if (info.horizontal !== undefined) ov.horizontal = info.horizontal;
-                if (ov.frame === undefined && info.default_frame !== undefined) ov.frame = info.default_frame;
-            }
+        const spriteRef = getLastSpriteRef(bodyNodes);
+        if (spriteRef) {
+            recordOrKeep('sprite', () => {
+                const info = spriteIndex.get(spriteRef.spriteKey);
+                ov.spriteKey = spriteRef.spriteKey;
+                ov.spriteAttr = spriteRef.spriteAttr;
+                if (info) {
+                    ov.spriteTexture = info.texturefile || undefined;
+                    ov.maskingTexture = info.masking_texture;
+                    ov.portraitKind = info.portrait_type;
+                    ov.spriteDefType = info.spriteDefType;
+                    ov.noOfFrames = info.noOfFrames;
+                    ov.borderSize = info.borderSize;
+                    if (info.horizontal !== undefined) ov.horizontal = info.horizontal;
+                    if (ov.frame === undefined && info.default_frame !== undefined) ov.frame = info.default_frame;
+                    if (!info.texturefile && info.spriteDefType === 'portraitType') {
+                        const pSize = getPortraitDefaultSize(info.portrait_type);
+                        if (pSize) {
+                            ov.textureWidth = pSize.width;
+                            ov.textureHeight = pSize.height;
+                        }
+                    }
+                }
+            });
+        }
+        if (shadowed.length > 0) {
+            rule.shadowedKeys = shadowed;
         }
         rules.push(rule);
     }
@@ -491,17 +604,19 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
     // 分辨率条件覆写规则（if_resolution / if_scaled_resolution）
     const resolutionRules = extractResolutionRules(nodes, spriteIndex);
 
-    // Sprite reference — track which attribute was used
-    // spriteType attr: fixed size = natural image × scale (size property IGNORED)
-    // quadTextureSprite attr: check GFX registry type for render mode
-    const quadSprite = strProp(nodes, 'quadTextureSprite');
-    const spriteTypeAttr = strProp(nodes, 'spriteType');
-    const spriteKey = quadSprite ?? spriteTypeAttr;
-    const spriteAttr: 'spriteType' | 'quadTextureSprite' | undefined = quadSprite ? 'quadTextureSprite' : (spriteTypeAttr ? 'spriteType' : undefined);
+    // Sprite reference — 按引擎 CReader 顺序取最后一个精灵引用，同时保留独立 masking_texture 与 portraitType 默认尺寸
+    const spriteRef = getLastSpriteRef(nodes);
+    const spriteKey = spriteRef?.spriteKey;
+    const spriteAttr = spriteRef?.spriteAttr;
     const spriteInfo = spriteKey ? spriteIndex.get(spriteKey) : undefined;
-    const spriteTexture = spriteInfo?.texturefile;
+    const spriteTexture = spriteInfo?.texturefile || undefined;
+    const maskingTexture = spriteInfo?.masking_texture;
+    const portraitKind = spriteInfo?.portrait_type;
     const spriteDefType = spriteInfo?.spriteDefType;
     const noOfFrames = spriteInfo?.noOfFrames;
+    const portraitDefaultSize = !spriteTexture && spriteDefType === 'portraitType'
+        ? getPortraitDefaultSize(portraitKind)
+        : undefined;
 
     // 控件未显式指定 frame 时回退使用精灵定义的 default_frame
     const frame = numProp(nodes, 'frame') ?? spriteInfo?.default_frame;
@@ -546,11 +661,11 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
         properties['horizontal'] = spriteInfo.horizontal;
     }
     // Also record compound property lines (position, size, borderSize blocks)
-    const posNode = nodes.find(n => n.key.toLowerCase() === 'position' && n.children);
+    const posNode = findLastBlock(nodes, 'position');
     if (posNode) propertyLines['position'] = posNode.line;
-    const sizeNode = nodes.find(n => n.key.toLowerCase() === 'size' && n.children);
+    const sizeNode = findLastBlock(nodes, 'size');
     if (sizeNode) propertyLines['size'] = sizeNode.line;
-    const bsNode = nodes.find(n => n.key.toLowerCase() === 'bordersize' && n.children);
+    const bsNode = findLastBlock(nodes, 'bordersize');
     if (bsNode) propertyLines['borderSize'] = bsNode.line;
 
     // Children
@@ -560,11 +675,13 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
     // Case-insensitive: support both "background" and "backGround"
     for (const n of nodes) {
         if ((n.key === 'background' || n.key === 'backGround') && n.children) {
-            const bgSprite = strProp(n.children, 'quadTextureSprite') ?? strProp(n.children, 'spriteType');
+            const bgSpriteRef = getLastSpriteRef(n.children);
+            const bgSprite = bgSpriteRef?.spriteKey;
             const bgSpriteInfo = bgSprite ? spriteIndex.get(bgSprite) : undefined;
-            const bgFrame = numProp(n.children, 'frame');
+            const bgFrame = numProp(n.children, 'frame') ?? bgSpriteInfo?.default_frame;
             const bgPosResult = getPos(n.children);
             const bgPos = { x: bgPosResult.x, y: bgPosResult.y };
+            const bgResRules = extractResolutionRules(n.children, spriteIndex);
             children.push({
                 type: 'background',
                 name: strProp(n.children, 'name') ?? 'bg',
@@ -573,11 +690,15 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
                 ...(bgPosResult.percentY ? { positionPercentY: true } : {}),
                 size: { width: 0, height: 0 }, // fill parent
                 spriteKey: bgSprite,
-                spriteTexture: bgSpriteInfo?.texturefile,
+                spriteAttr: bgSpriteRef?.spriteAttr,
+                spriteTexture: bgSpriteInfo?.texturefile || undefined,
+                ...(bgSpriteInfo?.masking_texture ? { maskingTexture: bgSpriteInfo.masking_texture } : {}),
+                ...(bgSpriteInfo?.portrait_type ? { portraitKind: bgSpriteInfo.portrait_type } : {}),
                 spriteDefType: bgSpriteInfo?.spriteDefType,
                 noOfFrames: bgSpriteInfo?.noOfFrames,
                 borderSize: bgSpriteInfo?.borderSize,
                 frame: bgFrame,
+                ...(bgResRules ? { resolutionRules: bgResRules } : {}),
                 children: [],
                 properties: bgSpriteInfo?.horizontal !== undefined ? { horizontal: bgSpriteInfo.horizontal } : {},
                 line: n.line,
@@ -608,7 +729,11 @@ function buildElement(type: string, nodes: PdxNode[], line: number, endLine: num
         ...(positionPercentY ? { positionPercentY } : {}),
         size, sizeExplicit, sizeUsesXY, percentWidth, percentHeight,
         orientation, origo, clipping, alwaysTransparent,
-        spriteKey, spriteAttr, spriteTexture, spriteDefType, noOfFrames, frame, text, font, format,
+        spriteKey, spriteAttr, spriteTexture,
+        ...(maskingTexture ? { maskingTexture } : {}),
+        ...(portraitKind ? { portraitKind } : {}),
+        ...(portraitDefaultSize ? { textureWidth: portraitDefaultSize.width, textureHeight: portraitDefaultSize.height } : {}),
+        spriteDefType, noOfFrames, frame, text, font, format,
         maxWidth, maxHeight, scale, rotation, alpha, centerPosition,
         borderSize: spriteInfo?.borderSize,
         ...(textBorderSize ? { textBorderSize } : {}),
@@ -778,13 +903,15 @@ export function parseGuiGfxFile(content: string): SpriteInfo[] {
                 const name = strProp(node.children, 'name');
                 const texturefile1 = strProp(node.children, 'textureFile1');
                 const texturefile2 = strProp(node.children, 'textureFile2');
+                const masking_texture = strProp(node.children, 'masking_texture');
+                const portrait_type = canonical === 'portraitType' ? strProp(node.children, 'type') : undefined;
+                // 主贴图与 masking_texture 严格分离：不再把 portraitType 的遮罩贴图伪装为主贴图
                 const texturefile = strProp(node.children, 'texturefile')
                     ?? texturefile2
-                    ?? texturefile1
-                    ?? strProp(node.children, 'masking_texture'); // portraitType 使用 masking_texture
+                    ?? texturefile1;
                 if (name) {
                     let borderSize: { x: number; y: number } | undefined;
-                    const bsNode = node.children.find(c => c.key.toLowerCase() === 'bordersize' && c.children);
+                    const bsNode = findLastBlock(node.children, 'bordersize');
                     if (bsNode && bsNode.children) {
                         const bx = numProp(bsNode.children, 'x') ?? 0;
                         const by = numProp(bsNode.children, 'y') ?? 0;
@@ -798,6 +925,8 @@ export function parseGuiGfxFile(content: string): SpriteInfo[] {
                     sprites.push({
                         name,
                         texturefile: texturefile ?? '',
+                        ...(masking_texture ? { masking_texture } : {}),
+                        ...(portrait_type ? { portrait_type } : {}),
                         noOfFrames: numProp(node.children, 'noOfFrames'),
                         spriteDefType: canonical,
                         borderSize,

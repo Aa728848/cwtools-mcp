@@ -25,6 +25,10 @@ export interface GuiResolutionRuleOverrides {
     spriteKey?: string;
     spriteAttr?: 'spriteType' | 'quadTextureSprite';
     spriteTexture?: string;
+    captureTexture?: string;
+    maskingTexture?: string;
+    captureMaskingTexture?: string;
+    portraitKind?: string;
     spriteDefType?: string;
     noOfFrames?: number;
     textureWidth?: number;
@@ -40,6 +44,8 @@ export interface GuiResolutionRule {
     minHeight?: number;
     maxHeight?: number;
     overrides: GuiResolutionRuleOverrides;
+    /** 该条件块中因后续出现同名普通属性而被引擎覆写失效的属性槽位名 */
+    shadowedKeys?: string[];
 }
 
 export interface GuiElement {
@@ -63,6 +69,12 @@ export interface GuiElement {
     spriteTexture?: string;
     /** Optional data-image used only for taint-free visual verification captures. */
     captureTexture?: string;
+    /** 独立的 `masking_texture` 路径或已解析贴图 URI（按引擎 alpha 遮罩语义裁切显示） */
+    maskingTexture?: string;
+    /** 仅用于无污染视觉证据截图的遮罩 data URI */
+    captureMaskingTexture?: string;
+    /** `portraitType` 的房间/星球/人物子类型（用于无贴图时按引擎 00_portraits_main.txt 推导默认尺寸） */
+    portraitKind?: string;
     spriteDefType?: string;
     noOfFrames?: number;
     frame?: number;
