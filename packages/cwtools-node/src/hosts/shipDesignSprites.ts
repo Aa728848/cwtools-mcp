@@ -49,11 +49,11 @@ function collectSprites(fields: readonly DefinitionNode[], index: Map<string, Sp
         if (SPRITE_BLOCKS.has(key(block.key))) {
             const name = definitionString(block.fields, 'name');
             if (name && !index.has(key(name))) {
+                // masking_texture is an alpha mask, never a main texture fallback.
                 const textureFile = definitionString(block.fields, 'texturefile')
                     ?? definitionString(block.fields, 'textureFile')
                     ?? definitionString(block.fields, 'textureFile2')
                     ?? definitionString(block.fields, 'textureFile1')
-                    ?? definitionString(block.fields, 'masking_texture')
                     ?? '';
                 const variables = new Map<string, number>();
                 index.set(key(name), {
